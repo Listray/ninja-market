@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Дуканатор — Ninja Market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="logo" href="/home">Ninja Market</a>
+      <h1>Дуканатор</h1>
+    </div>
+  </header>
+
+  <section class="panel">
+    <div class="controls">
+      <div class="segment" role="group" aria-label="Срез">
+        <button type="button" id="frame-day" class="is-on" aria-pressed="true">Сутки</button>
+        <button type="button" id="frame-hour" aria-pressed="false">Час</button>
+      </div>
+      <label class="search">
+        <span class="visually-hidden">Поиск по названию</span>
+        <input id="search" type="search" placeholder="Название" autocomplete="off">
+      </label>
+      <label class="volume">
+        Объём от
+        <input id="min-volume" type="number" min="0" step="1" inputmode="numeric">
+      </label>
+      <button type="button" id="refresh" class="refresh">Обновить</button>
+      <button type="button" id="scan" class="lookup">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"></circle>
+          <path d="M16 16 L21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+        <span id="scan-label">Поиск ордеров</span>
+      </button>
+      <p id="status" class="status">Загрузка…</p>
+    </div>
+
+    <div class="filters">
+      <div class="group" role="group" aria-label="Вид предмета">
+        <button type="button" id="show-parts" class="chip is-on" aria-pressed="true">Части</button>
+        <button type="button" id="show-sets" class="chip" aria-pressed="false" title="Разрешить комплекты, если они проходят остальные фильтры">Комплекты</button>
+      </div>
+      <div class="group" id="buckets" role="group" aria-label="Дукаты">
+        <button type="button" class="chip is-on" data-bucket="15" aria-pressed="true">15</button>
+        <button type="button" class="chip is-on" data-bucket="25" aria-pressed="true">25</button>
+        <button type="button" class="chip is-on" data-bucket="45" aria-pressed="true">45</button>
+        <button type="button" class="chip is-on" data-bucket="65" aria-pressed="true">65</button>
+        <button type="button" class="chip is-on" data-bucket="100" aria-pressed="true">100</button>
+        <button type="button" class="chip" data-bucket="other" aria-pressed="false">Прочее</button>
+      </div>
+    </div>
+    <p class="hint">Лупа ищет самый дешёвый ордер продавца в сети, где есть хотя бы 6 штук. В столбце — цена за одну штуку. Комплекты не проверяются. Общий поиск идёт сам и занимает несколько минут.</p>
+    <p id="error" class="error" hidden></p>
+  </section>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th><button type="button" data-sort="name">Название</button></th>
+          <th><button type="button" data-sort="ratio" class="is-sorted" title="Дукаты за одну платину по средневзвешенной цене">Дукаты/пл.</button></th>
+          <th><button type="button" data-sort="volume" title="Сколько штук продано за выбранный срез">Объём</button></th>
+          <th><button type="button" data-sort="price" title="Средневзвешенная цена: крупные сделки влияют сильнее мелких">СВ цена</button></th>
+          <th><button type="button" data-sort="live" title="ppil — plat per item live. Цена за одну штуку в самом дешёвом ордере на продажу: продавец онлайн или в игре, в ордере хотя бы 6 штук. Офлайн не учитывается. Прочерк — такого ордера нет. Зелёный: цена выше средневзвешенной меньше чем на 1 платину, в том числе если она ниже. Жёлтый: выше больше чем на 1 платину, но ещё ниже 150% средневзвешенной. Красный: 150% средневзвешенной и больше.">ppil</button></th>
+          <th><button type="button" data-sort="ducats">Дукаты</button></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="empty" hidden>Ничего не попало в фильтр.</p>
+  </div>
+  <template id="magnifier">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"></circle>
+      <path d="M16 16 L21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+    </svg>
+  </template>
+  <script src="/shell.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

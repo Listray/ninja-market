@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Перекуп — Ninja Market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="logo" href="/home">Ninja Market</a>
+      <h1>
+        Перекуп
+        <span class="help">
+          <button type="button" class="help-mark" aria-label="Как ищутся пары" aria-describedby="flip-help">?</button>
+          <span class="help-tip" id="flip-help" role="tooltip">
+            <p><strong>Пара</strong>На предмет одна: самая выгодная заявка на покупку и одна сделка на 6 штук из одного ордера продажи. Если в заявке больше, лишнее в профит не входит. Мистики не ищем.</p>
+            <p><strong>Совпадение</strong>У мода в пару попадают только ордера того же ранга. У скульптуры пустая и со звёздами считаются отдельно.</p>
+            <p class="help-note">Пока этот экран открыт, найденные пары проверяются заново. Часы — стоит в очереди, кружок — идёт запрос.</p>
+          </span>
+        </span>
+      </h1>
+    </div>
+  </header>
+  <section class="panel">
+    <div class="controls">
+      <button type="button" id="enabled" class="chip" aria-pressed="false">Поиск выключен</button>
+      <label class="volume">Профит от<input id="min-profit" type="number" min="0" step="1" value="8"></label>
+      <label class="check"><input id="notify" type="checkbox"> Уведомлять</label>
+      <label class="volume" id="notify-wrap" hidden>Порог уведомлений<input id="notify-min" type="number" min="0" step="1" value="8"></label>
+      <p id="status" class="status">Загрузка…</p>
+    </div>
+    <p id="error" class="error" hidden></p>
+  </section>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Название</th>
+          <th><button type="button" data-sort="profit" class="is-sorted">Профит</button></th>
+          <th><button type="button" data-sort="found">Нашли</button></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="empty" hidden>Подходящих пар нет.</p>
+  </div>
+  <script src="/shell.js"></script>
+  <script src="/flip.js"></script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Портфель — Ninja Market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="logo" href="/home">Ninja Market</a>
+      <h1>
+        Портфель
+        <span class="help">
+          <button type="button" class="help-mark" aria-label="Как считаются стратегии" aria-describedby="trade-help">?</button>
+          <span class="help-tip" id="trade-help" role="tooltip">
+            <p><strong>Молниеносная</strong>На 1 дешевле лучшего онлайн-продавца, не ниже минимума.</p>
+            <p><strong>Быстрая</strong>Цена третьего онлайн-продавца. Если ордер уже в топ-3, его не трогаем. При объёме около 60 в сутки из топ-3 купят примерно за 5 минут.</p>
+            <p><strong>Сбалансированная</strong>Если за 90 дней был обвал, ставит уровень до последнего. Несколько обвалов — участок между последним и предыдущим. Без обвала — суточная средневзвешенная того же ранга: не идёт за одним дешёвым ордером и не поднимается выше самого дешёвого.</p>
+            <p><strong>Обвал</strong>Медиана падает примерно на пятую часть или сильнее, и следующая неделя остаётся внизу. Один дешёвый день, после которого цена возвращается, не считается.</p>
+            <p class="help-note">Свои ордера в сравнении не участвуют. Если онлайн-цена ниже половины средневзвешенной за 90 дней, ордер замирает. Пока ведение выключено, цены на маркете не меняются.</p>
+          </span>
+        </span>
+      </h1>
+    </div>
+  </header>
+  <section class="panel">
+    <div class="controls">
+      <button type="button" id="enabled" class="chip" aria-pressed="false">Ведение выключено</button>
+      <button type="button" id="new-group" class="chip">Новая группа</button>
+      <label class="volume">Минимум<input id="floor" type="number" min="1" step="1" value="4"></label>
+      <p id="status" class="status">Загрузка…</p>
+    </div>
+    <p id="error" class="error" hidden></p>
+    <p id="gate" class="hint" hidden>Нужен вход. Гостю свои ордера недоступны.</p>
+  </section>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Название</th>
+          <th>Цена</th>
+          <th>Количество</th>
+          <th>Цель</th>
+          <th>Стратегия</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="empty" hidden>Ордеров продажи нет.</p>
+  </div>
+  <div id="confirm" class="modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-text">
+      <p id="confirm-text"></p>
+      <div class="modal-actions">
+        <button type="button" id="confirm-no" class="chip">Отмена</button>
+        <button type="button" id="confirm-yes" class="refresh">Поставить</button>
+      </div>
+    </div>
+  </div>
+  <script src="/shell.js"></script>
+  <script src="/trade.js"></script>
+</body>
+</html>

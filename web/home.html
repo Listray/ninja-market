@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ninja Market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="logo" href="/home">Ninja Market</a>
+      <h1>Главная</h1>
+    </div>
+    <button type="button" id="logout" class="chip">Выйти</button>
+  </header>
+  <p id="who" class="panel hint"></p>
+  <section class="modules" id="modules"></section>
+  <script src="/shell.js"></script>
+  <script>
+    const modules = [
+      { href: "/ducats", title: "Дуканатор", text: "Дукаты за платину и живая цена от 6 штук.", need: "guest" },
+      { href: "/flip", title: "Перекуп", text: "Пары, где предмет можно купить и сразу продать дороже.", need: "guest" },
+      { href: "/trade", title: "Портфель", text: "Ваши ордера продажи по группам и стратегиям.", need: "user" },
+      { href: "", title: "Моды разлома", text: "Оценка и размещение модов разлома.", need: "user" },
+    ];
+
+    async function start() {
+      const response = await fetch("/api/me");
+      if (response.status === 401) {
+        location.href = "/";
+        return;
+      }
+      const me = await response.json();
+      document.querySelector("#who").textContent = me.kind === "user" ? me.name : "Гостевой вход. Портфель и моды разлома откроются после входа.";
+      const root = document.querySelector("#modules");
+      for (const module of modules) {
+        const locked = module.need === "user" && me.kind !== "user";
+        const ready = Boolean(module.href) && !locked;
+        const card = document.createElement(ready ? "a" : "div");
+        card.className = "module" + (ready ? "" : " is-locked");
+        if (ready) card.href = module.href;
+        const title = document.createElement("h2");
+        title.textContent = module.title;
+        const text = document.createElement("p");
+        text.textContent = locked ? "Нужен вход." : ready ? module.text : "Следующий модуль.";
+        card.append(title, text);
+        root.appendChild(card);
+      }
+    }
+
+    document.querySelector("#logout").addEventListener("click", async () => {
+      await fetch("/api/logout", { method: "POST" });
+      location.href = "/";
+    });
+    start();
+  </script>
+</body>
+</html>

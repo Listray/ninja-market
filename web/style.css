@@ -521,6 +521,7 @@ body:has(.modules) {
   position: relative;
   display: block;
   width: 188px;
+  height: calc(292px * 2 / 5);
   color: inherit;
   text-decoration: none;
 }
@@ -531,11 +532,17 @@ body:has(.modules) {
 .mod-frame {
   --yaw: 0deg;
   --pitch: 0deg;
-  --zoom-x: 1;
-  --zoom-y: 1;
-  transform: perspective(880px) rotateX(var(--pitch)) rotateY(var(--yaw)) scaleX(var(--zoom-x)) scaleY(var(--zoom-y));
+  transform: translate(-50%, -50%);
   transform-origin: center center;
-  transition: transform 140ms ease-out;
+  transition:
+    transform 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    height 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 520ms ease;
+}
+
+.mod-frame.is-pressed {
+  transform: translate(-50%, -50%) perspective(880px) rotateX(var(--pitch)) rotateY(var(--yaw));
 }
 
 .mod-card:focus-visible { outline: none; }
@@ -583,10 +590,14 @@ body:has(.modules) {
 }
 
 .mod-frame {
-  position: relative;
+  position: absolute;
+  top: 50%;
+  left: 50%;
   display: flex;
   flex-direction: column;
-  height: 292px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
   padding: 8px 8px 10px;
   border: 3px solid transparent;
   border-radius: 12px;
@@ -608,7 +619,16 @@ body:has(.modules) {
 }
 
 .mod-card:hover .mod-frame,
-.mod-card:focus-visible .mod-frame {
+.mod-card:focus-visible .mod-frame,
+.mod-card.is-open .mod-frame {
+  height: 292px;
+  overflow: visible;
+  transition:
+    transform 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    height 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 520ms ease,
+    overflow 0s linear 520ms;
   box-shadow:
     inset 0 0 0 1px rgba(255, 255, 255, 0.16),
     0 18px 28px rgba(0, 0, 0, 0.45),
@@ -680,6 +700,20 @@ body:has(.modules) {
     #14181c;
 }
 
+.mod-art::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: rgba(8, 10, 12, 0.58);
+  transition: opacity 520ms ease;
+  pointer-events: none;
+}
+
+.mod-art img,
+.mod-art svg,
+.mod-art-mark { filter: grayscale(1); transition: filter 520ms ease; }
+
 .mod-art img { width: 96px; height: 96px; object-fit: contain; }
 .mod-art img.is-symbol { width: 74px; height: 74px; }
 .mod-art-mark {
@@ -712,6 +746,58 @@ body:has(.modules) {
   text-transform: uppercase;
   color: var(--ink);
 }
+
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-art {
+  position: absolute;
+  inset: 7px 7px 22px;
+  margin: 0;
+}
+
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-art img,
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-art svg,
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-art-mark {
+  width: 86px;
+  height: 64px;
+}
+
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-name {
+  position: absolute;
+  top: 54%;
+  left: 10px;
+  right: 10px;
+  z-index: 2;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-effect { display: none; }
+
+.mod-card:not(:hover):not(:focus-visible):not(.is-open) .mod-ranks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4px;
+  z-index: 2;
+}
+
+.mod-card:hover .mod-art::after,
+.mod-card:focus-visible .mod-art::after,
+.mod-card.is-open .mod-art::after { opacity: 0; }
+
+.mod-card:hover .mod-art img,
+.mod-card:hover .mod-art svg,
+.mod-card:hover .mod-art-mark,
+.mod-card:focus-visible .mod-art img,
+.mod-card:focus-visible .mod-art svg,
+.mod-card:focus-visible .mod-art-mark,
+.mod-card.is-open .mod-art img,
+.mod-card.is-open .mod-art svg,
+.mod-card.is-open .mod-art-mark { filter: none; }
+
+.mod-effect .riven-stat { display: block; }
 
 .mod-effect {
   min-height: 52px;
@@ -840,7 +926,14 @@ button.riven-card {
   cursor: pointer;
 }
 
-.riven-card .mod-frame { height: auto; min-height: 292px; }
+.riven-card .mod-frame { height: 100%; min-height: 0; }
+
+.riven-card:hover .mod-frame,
+.riven-card:focus-visible .mod-frame,
+.riven-card.is-open .mod-frame {
+  height: 292px;
+  min-height: 292px;
+}
 
 .riven-card .mod-art img.is-weapon {
   width: 160px;
@@ -880,7 +973,21 @@ button.riven-card {
   margin-bottom: 16px;
 }
 
-.quote-mod .mod-card { cursor: default; }
+.quote-mod .mod-card {
+  height: auto;
+  cursor: default;
+}
+
+.quote-mod .mod-frame {
+  position: relative;
+  top: auto;
+  left: auto;
+  width: auto;
+  height: auto;
+  min-height: 292px;
+  overflow: visible;
+  transform: none;
+}
 
 .quote-mod .mod-card:hover,
 .quote-mod .mod-card:focus-visible { z-index: auto; }

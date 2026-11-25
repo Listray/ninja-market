@@ -262,20 +262,34 @@ function tiltFrame(card) {
 function resetTilt(card) {
   const frame = tiltFrame(card);
   if (!frame) return;
+  frame.style.width = "";
+  frame.style.height = "";
+  frame.classList.remove("is-pressed");
   frame.style.setProperty("--yaw", "0deg");
   frame.style.setProperty("--pitch", "0deg");
-  frame.style.setProperty("--zoom-x", "1");
-  frame.style.setProperty("--zoom-y", "1");
+  card.classList.remove("is-open");
 }
 
-function zoomToNeighbors(card, frame) {
+function openSize(card) {
   const parent = card.parentElement;
   const gap = parent ? parseFloat(getComputedStyle(parent).columnGap || getComputedStyle(parent).gap) || 0 : 0;
   const room = Math.max(0, gap - 6);
-  const width = card.offsetWidth || 1;
-  const height = card.offsetHeight || 1;
-  frame.style.setProperty("--zoom-x", ((width + room * 2) / width).toFixed(3));
-  frame.style.setProperty("--zoom-y", ((height + room * 2) / height).toFixed(3));
+  return {
+    room,
+    width: (card.offsetWidth || 188) + room * 2,
+  };
+}
+
+function openFrame(card, frame) {
+  card.classList.add("is-open");
+  const size = openSize(card);
+  if (!frame.dataset.openHeight) {
+    frame.style.width = `${size.width}px`;
+    frame.style.height = "auto";
+    frame.dataset.openHeight = String(Math.max(frame.scrollHeight, 292));
+  }
+  frame.style.width = `${size.width}px`;
+  frame.style.height = `${Number(frame.dataset.openHeight) + size.room * 2}px`;
 }
 
 function tiltTarget(node) {
@@ -292,10 +306,12 @@ document.addEventListener("pointermove", (event) => {
   tiltedCard = card;
   const frame = tiltFrame(card);
   if (!frame) return;
+  openFrame(card, frame);
   const box = card.getBoundingClientRect();
   const across = (event.clientX - box.left) / box.width - 0.5;
   const down = (event.clientY - box.top) / box.height - 0.5;
-  zoomToNeighbors(card, frame);
+  const pressed = Math.abs(across) > 0.18 || Math.abs(down) > 0.18;
+  frame.classList.toggle("is-pressed", pressed);
   frame.style.setProperty("--yaw", `${(across * 14).toFixed(2)}deg`);
   frame.style.setProperty("--pitch", `${(down * -10).toFixed(2)}deg`);
 });

@@ -114,18 +114,23 @@ function renderMod(row) {
 
 function statsNodes(row) {
   const nodes = [];
-  const positives = (row.positives || []).join(", ");
-  if (positives) nodes.push(document.createTextNode(positives));
+  for (const stat of row.positives || []) {
+    const line = document.createElement("span");
+    line.className = "riven-stat";
+    line.textContent = stat;
+    nodes.push(line);
+  }
   if (row.negative) {
-    const minus = document.createElement("span");
-    minus.className = "riven-neg";
-    minus.textContent = (positives ? " · " : "") + row.negative;
-    nodes.push(minus);
+    const line = document.createElement("span");
+    line.className = "riven-stat riven-neg";
+    line.textContent = row.negative;
+    nodes.push(line);
   }
   if (!row.visible) {
-    const hidden = document.createElement("span");
-    hidden.textContent = (nodes.length ? " · " : "") + "скрыт";
-    nodes.push(hidden);
+    const line = document.createElement("span");
+    line.className = "riven-stat";
+    line.textContent = "скрыт";
+    nodes.push(line);
   }
   return nodes;
 }
@@ -144,7 +149,7 @@ function openQuote(row, priceNode, card) {
   const preview = renderMod(row);
   preview.title.id = "quote-title";
   const shell = document.createElement("div");
-  shell.className = "mod-card riven-card rarity-legendary";
+  shell.className = "mod-card riven-card rarity-legendary is-open";
   shell.appendChild(preview.frame);
   quoteModEl.replaceChildren(shell);
   priceEl.value = Number.isInteger(row.price) ? String(row.price) : "";

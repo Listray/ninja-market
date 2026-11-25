@@ -59,7 +59,7 @@ inbox = Inbox()
 flip = FlipScanner(client, store, inbox, scanner)
 trade = TradeBook(client, store, inbox, scanner, sessions)
 rivens = RivenBook(client)
-vosfor = VosforBook(client)
+vosfor = VosforBook(client, store)
 refresh_lock = threading.Lock()
 
 
@@ -504,7 +504,7 @@ def main() -> None:
     try:
         server = ThreadingHTTPServer((HOST, PORT), Handler)
     except OSError as exc:
-        print(f"Порт {PORT} занят, сервер не запущен: {exc}")
+        print(f"Порт {PORT} занят, сервер не запущен: {exc}", flush=True)
         return
     opener = threading.Timer(0.4, lambda: webbrowser.open(url))
     opener.daemon = True

@@ -2,6 +2,10 @@ const dock = document.createElement("div");
 dock.className = "dock";
 dock.innerHTML = `
   <div id="toast" class="toast" hidden></div>
+  <section id="inbox" class="inbox" hidden>
+    <h2>Уведомления</h2>
+    <div id="inbox-list"></div>
+  </section>
   <button type="button" id="bell" class="bell" aria-label="Уведомления">
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z" fill="none" stroke="currentColor" stroke-width="2"></path>
@@ -9,10 +13,6 @@ dock.innerHTML = `
     </svg>
     <span id="bell-badge" class="badge-dot" hidden></span>
   </button>
-  <section id="inbox" class="inbox" hidden>
-    <h2>Уведомления</h2>
-    <div id="inbox-list"></div>
-  </section>
 `;
 document.body.appendChild(dock);
 
@@ -23,6 +23,7 @@ const badgeEl = dock.querySelector("#bell-badge");
 let items = [];
 let toastTimer = 0;
 let shownToast = "";
+const toasted = new Set();
 
 dock.querySelector("#bell").addEventListener("click", () => {
   inboxEl.hidden = !inboxEl.hidden;
@@ -40,13 +41,15 @@ async function refreshInbox() {
     const response = await fetch("/api/notifications");
     if (!response.ok) return;
     const payload = await response.json();
-    const previous = shownToast;
     items = payload.items || [];
     const unread = items.filter((item) => !item.read);
     badgeEl.hidden = unread.length === 0;
     renderList();
-    const newest = unread[0];
-    if (newest && newest.id !== previous && newest.id !== shownToast) showToast(newest);
+    const newest = unread.find((item) => !toasted.has(item.id));
+    if (newest) {
+      toasted.add(newest.id);
+      showToast(newest);
+    }
   } catch (error) {
     return;
   }
@@ -133,6 +136,7 @@ const STATUS_LABEL = {
 
 const profile = document.createElement("div");
 profile.className = "profile";
+profile.tabIndex = 0;
 profile.hidden = true;
 
 function mountProfile() {
@@ -179,25 +183,38 @@ function paintProfile(me) {
   status.textContent = me.error || (me.kind === "user" ? STATUS_LABEL[current] || "Не в сети" : "Гостевой вход");
   text.append(name, status);
   profile.append(avatar, text);
-  if (me.kind !== "user" || me.error) return;
   const menu = document.createElement("div");
   menu.className = "profile-menu";
   const card = document.createElement("div");
   card.className = "profile-menu-card";
-  for (const key of ["ingame", "online", "invisible"]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = key === current ? "is-current" : "";
-    button.textContent = STATUS_LABEL[key];
-    button.addEventListener("click", () => chooseStatus(key));
-    card.appendChild(button);
+  if (me.kind === "user" && !me.error) {
+    for (const key of ["ingame", "online", "invisible"]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = key === current ? "is-current" : "";
+      button.textContent = STATUS_LABEL[key];
+      button.addEventListener("click", () => chooseStatus(key));
+      card.appendChild(button);
+    }
+    const rule = document.createElement("div");
+    rule.className = "profile-menu-rule";
+    card.appendChild(rule);
   }
+  const logout = document.createElement("button");
+  logout.type = "button";
+  logout.className = "profile-logout";
+  logout.textContent = "Выйти";
+  logout.addEventListener("click", async () => {
+    await fetch("/api/logout", { method: "POST", credentials: "include" });
+    location.href = "/login";
+  });
+  card.appendChild(logout);
   menu.appendChild(card);
   profile.appendChild(menu);
 }
 
 async function chooseStatus(status) {
-  const buttons = profile.querySelectorAll("button");
+  const buttons = profile.querySelectorAll(".profile-menu-card button:not(.profile-logout)");
   for (const button of buttons) button.disabled = true;
   try {
     const response = await fetch("/api/profile/status", {
@@ -235,3 +252,57 @@ async function loadProfile() {
 
 mountProfile();
 loadProfile();
+
+let tiltedCard = null;
+
+function tiltFrame(card) {
+  return card ? card.querySelector(".mod-frame") : null;
+}
+
+function resetTilt(card) {
+  const frame = tiltFrame(card);
+  if (!frame) return;
+  frame.style.setProperty("--yaw", "0deg");
+  frame.style.setProperty("--pitch", "0deg");
+  frame.style.setProperty("--zoom-x", "1");
+  frame.style.setProperty("--zoom-y", "1");
+}
+
+function zoomToNeighbors(card, frame) {
+  const parent = card.parentElement;
+  const gap = parent ? parseFloat(getComputedStyle(parent).columnGap || getComputedStyle(parent).gap) || 0 : 0;
+  const room = Math.max(0, gap - 6);
+  const width = card.offsetWidth || 1;
+  const height = card.offsetHeight || 1;
+  frame.style.setProperty("--zoom-x", ((width + room * 2) / width).toFixed(3));
+  frame.style.setProperty("--zoom-y", ((height + room * 2) / height).toFixed(3));
+}
+
+function tiltTarget(node) {
+  if (!(node instanceof Element)) return null;
+  const card = node.closest(".mod-card");
+  if (!card || card.closest(".quote-mod")) return null;
+  if (card.classList.contains("is-sealed") || card.classList.contains("rarity-locked")) return null;
+  return card;
+}
+
+document.addEventListener("pointermove", (event) => {
+  const card = tiltTarget(event.target);
+  if (tiltedCard && tiltedCard !== card) resetTilt(tiltedCard);
+  tiltedCard = card;
+  const frame = tiltFrame(card);
+  if (!frame) return;
+  const box = card.getBoundingClientRect();
+  const across = (event.clientX - box.left) / box.width - 0.5;
+  const down = (event.clientY - box.top) / box.height - 0.5;
+  zoomToNeighbors(card, frame);
+  frame.style.setProperty("--yaw", `${(across * 14).toFixed(2)}deg`);
+  frame.style.setProperty("--pitch", `${(down * -10).toFixed(2)}deg`);
+});
+
+document.addEventListener("pointerout", (event) => {
+  if (!tiltedCard) return;
+  if (tiltTarget(event.relatedTarget) === tiltedCard) return;
+  resetTilt(tiltedCard);
+  tiltedCard = null;
+});

@@ -1,9 +1,7 @@
 const state = {
   board: null,
-  frame: "day",
   sortKey: "ratio",
   sortDir: "desc",
-  parts: true,
   sets: false,
   buckets: new Set(["15", "25", "45", "65", "100"]),
   query: "",
@@ -22,16 +20,8 @@ const liveCells = new Map();
 const iconButtons = new Map();
 const PART_BUCKETS = new Set(["15", "25", "45", "65", "100"]);
 
-document.querySelector("#frame-day").addEventListener("click", () => setFrame("day"));
-document.querySelector("#frame-hour").addEventListener("click", () => setFrame("hour"));
-document.querySelector("#show-parts").addEventListener("click", (event) => {
-  state.parts = !state.parts;
-  setPressed(event.currentTarget, state.parts);
-  render();
-});
-document.querySelector("#show-sets").addEventListener("click", (event) => {
-  state.sets = !state.sets;
-  setPressed(event.currentTarget, state.sets);
+document.querySelector("#show-sets").addEventListener("change", (event) => {
+  state.sets = event.target.checked;
   render();
 });
 document.querySelectorAll("[data-bucket]").forEach((button) => {
@@ -66,15 +56,6 @@ document.querySelectorAll("th button").forEach((button) => {
     render();
   });
 });
-
-function setFrame(frame) {
-  state.frame = frame;
-  setPressed(document.querySelector("#frame-day"), frame === "day");
-  setPressed(document.querySelector("#frame-hour"), frame === "hour");
-  document.querySelector("#frame-day").classList.toggle("is-on", frame === "day");
-  document.querySelector("#frame-hour").classList.toggle("is-on", frame === "hour");
-  render();
-}
 
 function setPressed(button, on) {
   button.setAttribute("aria-pressed", on ? "true" : "false");
@@ -128,7 +109,7 @@ async function pollLive() {
       if (!row.live || row.live.fetchedAt !== next.fetchedAt || row.live.price !== next.price) changed = true;
       row.live = next;
     }
-    if (state.sortKey === "live" && changed) render();
+    if ((state.sortKey === "live" || state.sortKey === "ratio") && changed) render();
     else patchLive();
   } catch (error) {
     return;
@@ -138,10 +119,10 @@ async function pollLive() {
 function render() {
   const board = state.board;
   if (!board) return;
-  const frameStamp = board.frames?.[state.frame];
+  const frameStamp = board.frames?.day;
   const when = frameStamp ? new Date(frameStamp).toLocaleString("ru-RU") : "нет данных";
   const visible = (board.rows || []).filter(matches).sort(compare);
-  statusEl.textContent = `Показано ${countFormat.format(visible.length)} из ${countFormat.format((board.rows || []).length)} · срез ${when}`;
+  statusEl.textContent = `Показано ${countFormat.format(visible.length)} из ${countFormat.format((board.rows || []).length)} · сутки ${when}`;
   liveCells.clear();
   iconButtons.clear();
   rowsEl.replaceChildren();
@@ -151,10 +132,10 @@ function render() {
 }
 
 function matches(row) {
-  if (row.isSet && !state.sets) return false;
-  if (!row.isSet && !state.parts) return false;
-  if (!state.buckets.has(row.bucket)) return false;
-  const stats = row[state.frame];
+  if (row.isSet) {
+    if (!state.sets) return false;
+  } else if (!state.buckets.has(row.bucket)) return false;
+  const stats = row.day;
   if (!stats) return false;
   if (state.minVolume && (stats.volume || 0) < state.minVolume) return false;
   if (state.query && !row.name.toLowerCase().includes(state.query)) return false;
@@ -176,14 +157,25 @@ function valueOf(row) {
   if (state.sortKey === "name") return row.name;
   if (state.sortKey === "ducats") return row.ducats;
   if (state.sortKey === "live") return row.live ? row.live.price : null;
-  const stats = row[state.frame] || {};
-  if (state.sortKey === "ratio") return stats.ratio;
+  if (state.sortKey === "ratio") return buyRatio(row);
+  const stats = row.day || {};
   if (state.sortKey === "volume") return stats.volume;
   return stats.price;
 }
 
+function buyRatio(row) {
+  if (!row.ducats) return null;
+  const live = row.live && row.live.price;
+  if (live) return row.ducats / live;
+  if (row.isSet) {
+    const price = (row.day || {}).price;
+    if (price) return row.ducats / price;
+  }
+  return null;
+}
+
 function renderRow(row) {
-  const stats = row[state.frame] || {};
+  const stats = row.day || {};
   const tr = document.createElement("tr");
   const name = document.createElement("td");
   const wrap = document.createElement("div");
@@ -202,7 +194,7 @@ function renderRow(row) {
   liveCells.set(row.slug, live);
   tr.append(
     name,
-    textCell(stats.ratio == null ? "—" : numberFormat.format(stats.ratio)),
+    textCell(buyRatio(row) == null ? "—" : numberFormat.format(buyRatio(row))),
     textCell(stats.volume == null ? "—" : countFormat.format(stats.volume)),
     textCell(stats.price == null ? "—" : numberFormat.format(stats.price)),
     live,
@@ -248,7 +240,7 @@ function patchLive() {
 }
 
 function paintLive(cell, row) {
-  const wa = (row[state.frame] || {}).price;
+  const wa = (row.day || {}).price;
   cell.textContent = formatLive(row.live);
   cell.title = liveTitle(row.live);
   cell.className = ppilClass(row.live, wa);

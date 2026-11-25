@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Восфоронатор — Ninja Market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="logo" href="/home">Ninja Market</a>
+      <h1>
+        Восфоронатор
+        <span class="help">
+          <button type="button" class="help-mark" aria-label="Как ищется восфор" aria-describedby="vosfor-help">?</button>
+          <span class="help-tip" id="vosfor-help" role="tooltip">
+            <p><strong>Восфор</strong>Каждый мистификатор даёт одинаково. Ранг переводим в мистики нулевого ранга: 1 — это 3, 2 — 6, 3 — 10, 4 — 15, 5 — 21. Нулевой ранг считается за один.</p>
+            <p><strong>Таблица</strong>Десять онлайн-продаж, где таких мистиков на одну платину больше всего. Цена в ордере — за одну штуку.</p>
+            <p><strong>Шесть максимальных</strong>Остаются только ордера ровно из шести мистиков 5 ранга.</p>
+            <p class="help-note">Пока этот экран открыт, продажи просматриваются заново.</p>
+          </span>
+        </span>
+      </h1>
+    </div>
+  </header>
+  <section class="panel">
+    <div class="controls">
+      <button type="button" id="packs" class="switch" aria-pressed="false">
+        <span class="switch-label">Шесть максимальных</span>
+        <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+      </button>
+      <p id="status" class="status">Загрузка…</p>
+    </div>
+    <p id="error" class="error" hidden></p>
+  </section>
+  <div class="table-wrap fit">
+    <table>
+      <thead>
+        <tr>
+          <th>Название</th>
+          <th>Ранг</th>
+          <th>Штук</th>
+          <th>Цена</th>
+          <th>Мистиков/пл.</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="empty" hidden>Подходящих продаж нет.</p>
+  </div>
+  <script src="/shell.js"></script>
+  <script src="/vosfor.js"></script>
+</body>
+</html>

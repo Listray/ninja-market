@@ -77,6 +77,10 @@ class Store:
                 order_id TEXT PRIMARY KEY,
                 group_id TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS trade_links (
+                low_id TEXT PRIMARY KEY,
+                high_id TEXT NOT NULL UNIQUE
+            );
             CREATE TABLE IF NOT EXISTS live_orders (
                 slug TEXT PRIMARY KEY,
                 price INTEGER,
@@ -355,6 +359,35 @@ class Store:
         with self._lock:
             rows = self._con.execute("SELECT order_id, group_id FROM trade_membership")
             return {row["order_id"]: row["group_id"] for row in rows}
+
+    def trade_links(self) -> list[tuple[str, str]]:
+        with self._lock:
+            rows = self._con.execute("SELECT low_id, high_id FROM trade_links")
+            return [(row["low_id"], row["high_id"]) for row in rows]
+
+    def save_trade_link(self, low_id: str, high_id: str) -> None:
+        if not low_id or not high_id or low_id == high_id:
+            return
+        with self._lock:
+            self._con.execute(
+                "DELETE FROM trade_links WHERE low_id IN (?, ?) OR high_id IN (?, ?)",
+                (low_id, high_id, low_id, high_id),
+            )
+            self._con.execute(
+                "INSERT INTO trade_links (low_id, high_id) VALUES (?, ?)",
+                (low_id, high_id),
+            )
+            self._con.commit()
+
+    def delete_trade_link(self, order_id: str) -> None:
+        if not order_id:
+            return
+        with self._lock:
+            self._con.execute(
+                "DELETE FROM trade_links WHERE low_id = ? OR high_id = ?",
+                (order_id, order_id),
+            )
+            self._con.commit()
 
     def create_trade_group(self, name: str, parent_id: str) -> str:
         title = (name or "").strip()[:80] or "Новая группа"

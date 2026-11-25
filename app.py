@@ -14,7 +14,9 @@ from market import MarketClient, MarketError
 from orders import OrderScanner
 from session import Sessions
 from store import Store
+from rivens import RivenBook
 from trading import STRATEGIES, TradeBook
+from vosfor import VosforBook
 
 HOST = "127.0.0.1"
 PORT = 8734
@@ -24,13 +26,29 @@ PAGES = {
     "/ducats": "web/index.html",
     "/flip": "web/flip.html",
     "/trade": "web/trade.html",
+    "/rivens": "web/rivens.html",
+    "/vosfor": "web/vosfor.html",
 }
 FILES = {
     "/app.js": ("web/app.js", "text/javascript; charset=utf-8"),
     "/shell.js": ("web/shell.js", "text/javascript; charset=utf-8"),
     "/flip.js": ("web/flip.js", "text/javascript; charset=utf-8"),
     "/trade.js": ("web/trade.js", "text/javascript; charset=utf-8"),
+    "/rivens.js": ("web/rivens.js", "text/javascript; charset=utf-8"),
+    "/vosfor.js": ("web/vosfor.js", "text/javascript; charset=utf-8"),
     "/style.css": ("web/style.css", "text/css; charset=utf-8"),
+    "/marks/ducats.png": ("web/marks/ducats.png", "image/png"),
+    "/marks/flip.png": ("web/marks/flip.png", "image/png"),
+    "/marks/vosfor.png": ("web/marks/vosfor.png", "image/png"),
+    "/marks/riven.svg": ("web/marks/riven.svg", "image/svg+xml"),
+    "/marks/platinum.png": ("web/marks/platinum.png", "image/png"),
+    "/polarity/madurai.svg": ("web/polarity/madurai.svg", "image/svg+xml"),
+    "/polarity/naramon.svg": ("web/polarity/naramon.svg", "image/svg+xml"),
+    "/polarity/vazarin.svg": ("web/polarity/vazarin.svg", "image/svg+xml"),
+    "/polarity/zenurik.svg": ("web/polarity/zenurik.svg", "image/svg+xml"),
+    "/polarity/unairu.svg": ("web/polarity/unairu.svg", "image/svg+xml"),
+    "/polarity/penjaga.svg": ("web/polarity/penjaga.svg", "image/svg+xml"),
+    "/polarity/umbra.svg": ("web/polarity/umbra.svg", "image/svg+xml"),
 }
 
 store = Store()
@@ -40,6 +58,8 @@ sessions = Sessions(store)
 inbox = Inbox()
 flip = FlipScanner(client, store, inbox, scanner)
 trade = TradeBook(client, store, inbox, scanner, sessions)
+rivens = RivenBook(client)
+vosfor = VosforBook(client)
 refresh_lock = threading.Lock()
 
 
@@ -103,6 +123,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(trade.snapshot())
             return
+        if path == "/api/vosfor":
+            self._send_json(vosfor.snapshot())
+            return
+        if path == "/api/rivens":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.snapshot(user["token"]))
+            return
         if path == "/home" and self._session() is None:
             self._redirect("/login")
             return
@@ -128,6 +158,39 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/guest":
             session_id = sessions.guest()
             self._send_json(sessions.public(sessions.get(session_id)), session_id=session_id)
+            return
+        if path == "/api/rivens/quote":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            auction_id = str(payload.get("id") or "")
+            if not auction_id:
+                self._send_json({"error": "Не выбран мод"}, status=400)
+                return
+            self._send_json(rivens.quote_one(user["token"], auction_id))
+            return
+        if path == "/api/rivens/price":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            auction_id = str(payload.get("id") or "")
+            if not auction_id:
+                self._send_json({"error": "Не выбран мод"}, status=400)
+                return
+            self._send_json(rivens.update_price(user["token"], auction_id, payload.get("price")))
+            return
+        if path == "/api/rivens/delete":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            auction_id = str(payload.get("id") or "")
+            if not auction_id:
+                self._send_json({"error": "Не выбран мод"}, status=400)
+                return
+            self._send_json(rivens.remove(user["token"], auction_id))
             return
         if path == "/api/logout":
             sessions.drop(self._cookie("nm_session"))
@@ -193,6 +256,44 @@ class Handler(BaseHTTPRequestHandler):
                 return
             trade.watch()
             self._send_json(trade.snapshot())
+            return
+        if path == "/api/trade/sold":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.sell(str(payload.get("id") or "")))
+            return
+        if path == "/api/trade/link":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.link_max(str(payload.get("id") or "")))
+            return
+        if path == "/api/trade/edit":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(
+                trade.edit_order(
+                    str(payload.get("id") or ""),
+                    payload.get("price"),
+                    payload.get("quantity"),
+                    payload.get("rank"),
+                    payload.get("strategy"),
+                )
+            )
+            return
+        if path == "/api/trade/delete":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.remove_order(str(payload.get("id") or "")))
+            return
+        if path == "/api/trade/unlink":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.unlink(str(payload.get("id") or "")))
             return
         if path == "/api/notifications/read":
             inbox.read(str(payload.get("id") or ""))
@@ -262,9 +363,22 @@ class Handler(BaseHTTPRequestHandler):
         else:
             avatar = avatar if isinstance(avatar, str) else ""
         public["name"] = me.get("ingameName") or public["name"]
-        public["status"] = me.get("status") or "offline"
+        public["status"] = self._presence(me)
         public["avatar"] = avatar
         return public
+
+    def _presence(self, me: dict) -> str:
+        status = me.get("status")
+        if isinstance(status, str) and status:
+            return status
+        slug = me.get("slug")
+        if not isinstance(slug, str) or not slug:
+            return "offline"
+        try:
+            status = client.user(slug).get("status")
+        except MarketError:
+            return "offline"
+        return status if isinstance(status, str) and status else "offline"
 
     def _set_status(self, payload: dict) -> None:
         session = self._user()
@@ -280,7 +394,9 @@ class Handler(BaseHTTPRequestHandler):
         except MarketError as exc:
             self._send_json({"error": str(exc)}, status=502)
             return
-        self._send_json(self._profile(session))
+        profile = self._profile(session)
+        profile["status"] = status
+        self._send_json(profile)
 
     def _session(self) -> dict | None:
         return sessions.get(self._cookie("nm_session"))

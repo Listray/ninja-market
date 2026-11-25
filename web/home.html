@@ -12,18 +12,91 @@
       <a class="logo" href="/home">Ninja Market</a>
       <h1>Главная</h1>
     </div>
-    <button type="button" id="logout" class="chip">Выйти</button>
   </header>
   <p id="who" class="panel hint"></p>
-  <section class="modules" id="modules"></section>
+  <section class="modules" id="modules" aria-label="Модули"></section>
   <script src="/shell.js"></script>
   <script>
     const modules = [
-      { href: "/ducats", title: "Дуканатор", text: "Дукаты за платину и живая цена от 6 штук.", need: "guest" },
-      { href: "/flip", title: "Перекуп", text: "Пары, где предмет можно купить и сразу продать дороже.", need: "guest" },
-      { href: "/trade", title: "Портфель", text: "Ваши ордера продажи по группам и стратегиям.", need: "user" },
-      { href: "", title: "Моды разлома", text: "Оценка и размещение модов разлома.", need: "user" },
+      {
+        href: "/ducats",
+        title: "Дуканатор",
+        text: "Дукаты за платину и живая цена от 6 штук.",
+        need: "guest",
+        rarity: "common",
+        drain: "4",
+        polarity: "/polarity/madurai.svg",
+        image: "/marks/ducats.png",
+      },
+      {
+        href: "/flip",
+        title: "Перекуп",
+        text: "Пары, где предмет можно купить и сразу продать дороже.",
+        need: "guest",
+        rarity: "uncommon",
+        drain: "7",
+        polarity: "/polarity/naramon.svg",
+        image: "/marks/flip.png",
+        mask: true,
+      },
+      {
+        href: "/trade",
+        title: "Портфель",
+        text: "Ваши ордера продажи по группам и стратегиям.",
+        need: "user",
+        rarity: "rare",
+        drain: "12",
+        polarity: "/polarity/vazarin.svg",
+        art: ["M4 8 H10 L12 11 H20 V20 H4 Z", "M8 15 H16"],
+      },
+      {
+        href: "/rivens",
+        title: "Моды разлома",
+        text: "Оценка и размещение модов разлома.",
+        need: "user",
+        rarity: "legendary",
+        drain: "18",
+        polarity: "/polarity/zenurik.svg",
+        image: "/marks/riven.svg",
+        symbol: true,
+      },
+      {
+        href: "/vosfor",
+        title: "Восфоронатор",
+        text: "Где за платину больше всего восфора.",
+        need: "guest",
+        rarity: "vosfor",
+        drain: "14",
+        polarity: "/polarity/unairu.svg",
+        image: "/marks/vosfor.png",
+      },
     ];
+
+    function picture(module) {
+      if (module.mask) {
+        const mark = document.createElement("span");
+        mark.className = "mod-art-mark";
+        mark.style.setProperty("--mark-url", `url("${module.image}")`);
+        return mark;
+      }
+      const img = document.createElement("img");
+      img.src = module.image;
+      img.alt = "";
+      if (module.symbol) img.className = "is-symbol";
+      return img;
+    }
+
+    function icon(paths) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      for (const d of paths) {
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", d);
+        svg.appendChild(path);
+      }
+      return svg;
+    }
 
     async function start() {
       const response = await fetch("/api/me");
@@ -32,27 +105,56 @@
         return;
       }
       const me = await response.json();
-      document.querySelector("#who").textContent = me.kind === "user" ? me.name : "Гостевой вход. Портфель и моды разлома откроются после входа.";
+      const who = document.querySelector("#who");
+      if (me.kind === "user") {
+        who.hidden = true;
+      } else {
+        who.textContent = "Гостевой вход. Портфель и моды разлома откроются после входа.";
+      }
       const root = document.querySelector("#modules");
       for (const module of modules) {
-        const locked = module.need === "user" && me.kind !== "user";
-        const ready = Boolean(module.href) && !locked;
+        const built = Boolean(module.href);
+        const sealed = built && module.need === "user" && me.kind !== "user";
+        const ready = built && !sealed;
         const card = document.createElement(ready ? "a" : "div");
-        card.className = "module" + (ready ? "" : " is-locked");
+        card.className = `mod-card rarity-${module.rarity}` + (sealed ? " is-sealed" : "");
         if (ready) card.href = module.href;
+        if (!ready) card.setAttribute("aria-disabled", "true");
+
+        const frame = document.createElement("span");
+        frame.className = "mod-frame";
+        const banner = document.createElement("span");
+        banner.className = "mod-banner";
+        const drain = document.createElement("span");
+        drain.className = "mod-drain";
+        drain.textContent = module.drain;
+        const polarity = document.createElement("span");
+        polarity.className = "mod-polarity";
+        polarity.style.setProperty("--mark-url", `url("${module.polarity}")`);
+        polarity.setAttribute("aria-hidden", "true");
+        banner.append(drain, polarity);
+        const art = document.createElement("span");
+        art.className = "mod-art";
+        art.appendChild(module.image ? picture(module) : icon(module.art));
         const title = document.createElement("h2");
+        title.className = "mod-name";
         title.textContent = module.title;
         const text = document.createElement("p");
-        text.textContent = locked ? "Нужен вход." : ready ? module.text : "Следующий модуль.";
-        card.append(title, text);
+        text.className = "mod-effect";
+        text.textContent = sealed ? "Нужен вход." : module.text;
+        const ranks = document.createElement("span");
+        ranks.className = "mod-ranks";
+        for (let pip = 0; pip < 5; pip += 1) {
+          const mark = document.createElement("i");
+          if (built) mark.className = "is-on";
+          ranks.appendChild(mark);
+        }
+        frame.append(banner, art, title, text, ranks);
+        card.appendChild(frame);
         root.appendChild(card);
       }
     }
 
-    document.querySelector("#logout").addEventListener("click", async () => {
-      await fetch("/api/logout", { method: "POST" });
-      location.href = "/";
-    });
     start();
   </script>
 </body>

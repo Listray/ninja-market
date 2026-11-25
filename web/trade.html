@@ -17,9 +17,9 @@
           <span class="help-tip" id="trade-help" role="tooltip">
             <p><strong>Молниеносная</strong>На 1 дешевле лучшего онлайн-продавца, не ниже минимума.</p>
             <p><strong>Быстрая</strong>Цена третьего онлайн-продавца. Если ордер уже в топ-3, его не трогаем. При объёме около 60 в сутки из топ-3 купят примерно за 5 минут.</p>
-            <p><strong>Сбалансированная</strong>Если за 90 дней был обвал, ставит уровень до последнего. Несколько обвалов — участок между последним и предыдущим. Без обвала — суточная средневзвешенная того же ранга: не идёт за одним дешёвым ордером и не поднимается выше самого дешёвого.</p>
+            <p><strong>Сбалансированная</strong>Компромисс между сроком продажи и выгодой. Цена — суточная средневзвешенная того же ранга: столько за предмет платили в закрытых сделках. Один дешёвый продавец остаётся в стороне. Молниеносная и быстрая держат низ стакана. Если за 90 дней был обвал, вместо суточной берёт уровень до него. Несколько обвалов — участок между последним и предыдущим.</p>
             <p><strong>Обвал</strong>Медиана падает примерно на пятую часть или сильнее, и следующая неделя остаётся внизу. Один дешёвый день, после которого цена возвращается, не считается.</p>
-            <p class="help-note">Свои ордера в сравнении не участвуют. Если онлайн-цена ниже половины средневзвешенной за 90 дней, ордер замирает. Пока ведение выключено, цены на маркете не меняются.</p>
+            <p class="help-note">Свои ордера в сравнении не участвуют. Если онлайн-цена ниже половины средневзвешенной за 90 дней, ордер замирает: цену не меняем. Пока автоследование выключено, цены не считаются и на маркете не меняются.</p>
           </span>
         </span>
       </h1>
@@ -27,7 +27,10 @@
   </header>
   <section class="panel">
     <div class="controls">
-      <button type="button" id="enabled" class="chip" aria-pressed="false">Ведение выключено</button>
+      <button type="button" id="enabled" class="switch" aria-pressed="false">
+        <span class="switch-label">Автоследование стратегии</span>
+        <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+      </button>
       <button type="button" id="new-group" class="chip">Новая группа</button>
       <label class="volume">Минимум<input id="floor" type="number" min="1" step="1" value="4"></label>
       <p id="status" class="status">Загрузка…</p>
@@ -35,20 +38,40 @@
     <p id="error" class="error" hidden></p>
     <p id="gate" class="hint" hidden>Нужен вход. Гостю свои ордера недоступны.</p>
   </section>
-  <div class="table-wrap">
+  <div class="table-wrap portfolio">
     <table>
       <thead>
         <tr>
           <th>Название</th>
+          <th class="actions"></th>
           <th>Цена</th>
           <th>Количество</th>
-          <th>Цель</th>
           <th>Стратегия</th>
         </tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
     <p id="empty" class="empty" hidden>Ордеров продажи нет.</p>
+  </div>
+  <div id="edit" class="modal" hidden>
+    <form class="modal-card edit-card" id="edit-form">
+      <h2 id="edit-name"></h2>
+      <img id="edit-image" class="edit-image" alt="">
+      <div class="edit-auto">
+        <label class="check-line"><input id="edit-auto" type="checkbox"> Автоследование стратегии</label>
+        <select id="edit-strategy" hidden></select>
+      </div>
+      <label>Цена за единицу<input id="edit-price" inputmode="numeric" autocomplete="off"></label>
+      <label>Количество<input id="edit-quantity" inputmode="numeric" autocomplete="off"></label>
+      <label id="edit-rank-label">Ранг<input id="edit-rank" inputmode="numeric" autocomplete="off"></label>
+      <p id="edit-rank-hint" class="hint"></p>
+      <p id="edit-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="edit-delete" class="chip is-danger">Удалить ордер</button>
+        <button type="button" id="edit-cancel" class="chip">Отмена</button>
+        <button type="submit" class="refresh">Обновить</button>
+      </div>
+    </form>
   </div>
   <div id="confirm" class="modal" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-text">

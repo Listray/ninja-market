@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Моды разлома — Ninja Market</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <a class="logo" href="/home">Ninja Market</a>
+      <h1>Моды разлома</h1>
+    </div>
+  </header>
+  <section class="panel">
+    <p id="status" class="status">Загрузка…</p>
+    <p class="hint">Нажмите на мод, чтобы оценить его, сменить цену или снять с аукциона.</p>
+    <p id="error" class="error" hidden></p>
+    <p id="gate" class="hint" hidden>Нужен вход. Гостю свои моды разлома недоступны.</p>
+    <p id="empty" class="empty" hidden>На аукционе нет открытых модов разлома.</p>
+  </section>
+  <section class="riven-board" id="board" aria-label="Моды разлома"></section>
+  <div class="modal" id="quote" hidden>
+    <div class="modal-card riven-dialog" role="dialog" aria-modal="true" aria-labelledby="quote-title">
+      <div id="quote-mod" class="quote-mod"></div>
+      <div class="quote-row">
+        <label for="quote-price">Своя цена</label>
+        <input id="quote-price" inputmode="numeric" autocomplete="off">
+        <button type="button" id="quote-go" class="refresh">Оценить</button>
+        <span id="quote-spin" class="mark mark-spin" hidden></span>
+        <span id="quote-result"></span>
+      </div>
+      <p id="quote-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="quote-delete" class="chip is-danger">Удалить ордер</button>
+        <button type="button" id="quote-cancel" class="chip">Отмена</button>
+        <button type="button" id="quote-save" class="refresh">Обновить ордер</button>
+      </div>
+    </div>
+  </div>
+  <script src="/shell.js"></script>
+  <script src="/rivens.js"></script>
+</body>
+</html>

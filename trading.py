@@ -66,17 +66,7 @@ def advise(
         if daily_wa is None:
             result["status"] = "нет суточной цены"
             return result
-        usable = list(prices)
-        if (
-            len(usable) >= 2
-            and usable.count(usable[0]) == 1
-            and usable[0] < daily_wa <= usable[1]
-        ):
-            usable = usable[1:]
-        target = int(daily_wa + 0.5)
-        if usable and target > usable[0]:
-            target = usable[0]
-        target = max(floor, target)
+        target = max(floor, int(daily_wa + 0.5))
     else:
         return result
     result["target"] = target
@@ -246,6 +236,23 @@ def _whole(value: object) -> int | None:
     return int(value)
 
 
+def _count(value: object, minimum: int) -> int | None:
+    if isinstance(value, str):
+        text = value.strip()
+        if not text.isdigit():
+            return None
+        number = int(text)
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    elif isinstance(value, float) and not value.is_integer():
+        return None
+    else:
+        number = int(value)
+    if number < minimum:
+        return None
+    return number
+
+
 def _variant(order: dict) -> str:
     parts = []
     if isinstance(order.get("rank"), int):
@@ -280,7 +287,7 @@ class TradeBook:
         self._enabled = store.meta_get("trade_enabled") == "1"
         self._floor = max(1, int(store.meta_get("trade_floor") or "4"))
         self._mine: list[dict] = []
-        self._names: dict[str, tuple[str, str]] = {}
+        self._names: dict[str, dict] = {}
         self._results: dict[str, dict] = {}
         self._stats: dict[str, tuple[float, tuple]] = {}
         self._queue: list[str] = []
@@ -310,6 +317,9 @@ class TradeBook:
             self._floor = floor
             self._error = None
             self._pass_at = 0.0
+            if not enabled:
+                self._queue = []
+                self._checking = None
         self._store.meta_set("trade_enabled", "1" if enabled else "0")
         self._store.meta_set("trade_floor", str(floor))
         print("Портфель: ведение включено" if enabled else "Портфель: ведение выключено", flush=True)
@@ -344,6 +354,244 @@ class TradeBook:
 
     def move_order(self, order_id: str, group_id: str) -> dict:
         self._store.move_trade_order(order_id, group_id)
+        peer = self._peer_of(order_id)
+        if peer:
+            self._store.move_trade_order(peer, group_id)
+        return self.snapshot()
+
+    def sell(self, order_id: str) -> dict:
+        with self._lock:
+            token = self._token
+            order = dict(self._find(order_id) or {})
+        if not token:
+            return self._fail("Нужен вход")
+        if not order or order.get("type") != "sell":
+            return self._fail("Ордер не найден")
+        quantity = _whole(order.get("quantity")) or 0
+        if quantity < 1:
+            return self._fail("В ордере нечего продавать")
+        try:
+            self._client.close_order(token, order_id, 1)
+            peer_id = self._peer_of(order_id)
+            peer_gone = False
+            if peer_id:
+                with self._lock:
+                    peer = dict(self._find(peer_id) or {})
+                peer_gone = self._reduce_stock(token, peer)
+            if quantity <= 1 or peer_gone:
+                self._store.delete_trade_link(order_id)
+            self._reload(token)
+            with self._lock:
+                self._error = None
+        except MarketError as exc:
+            self._reload_quiet(token)
+            with self._lock:
+                self._error = str(exc)
+        return self.snapshot()
+
+    def link_max(self, order_id: str) -> dict:
+        with self._lock:
+            token = self._token
+            floor = self._floor
+            order = dict(self._find(order_id) or {})
+            mine = [dict(item) for item in self._mine]
+        if not token:
+            return self._fail("Нужен вход")
+        if not order or order.get("type") != "sell":
+            return self._fail("Ордер не найден")
+        if self._peer_of(order_id):
+            return self._fail("Связь уже есть")
+        try:
+            card = self._card(str(order.get("itemId") or ""))
+        except MarketError as exc:
+            return self._fail(str(exc))
+        rank = order.get("rank") if isinstance(order.get("rank"), int) else None
+        max_rank = card.get("maxRank")
+        if not card.get("mod") or rank != 0 or not isinstance(max_rank, int) or max_rank <= 0:
+            return self._fail("Связать можно мод нулевого ранга")
+        if any(
+            item.get("itemId") == order.get("itemId")
+            and item.get("type") == "sell"
+            and item.get("rank") == max_rank
+            for item in mine
+        ):
+            return self._fail("Ордер максимального ранга на этот мод уже стоит")
+        price = _whole(order.get("platinum")) or 0
+        quantity = _whole(order.get("quantity")) or 0
+        if price < 1 or quantity < 1:
+            return self._fail("У ордера нет цены или количества")
+        strategy = self._store.trade_strategies().get(order_id, "manual")
+        try:
+            if strategy != "manual":
+                price = self._opening_price(order, max_rank, strategy, floor)
+        except MarketError as exc:
+            return self._fail(str(exc))
+        try:
+            created = self._client.create_order(
+                token,
+                {
+                    "itemId": order["itemId"],
+                    "type": "sell",
+                    "platinum": price,
+                    "quantity": quantity,
+                    "visible": order.get("visible") is not False,
+                    "rank": max_rank,
+                },
+            )
+            data = created.get("data") if isinstance(created, dict) else None
+            if not isinstance(data, dict):
+                data = created if isinstance(created, dict) else {}
+            new_id = str(data.get("id") or "")
+            self._reload(token)
+            if not new_id:
+                with self._lock:
+                    fresh = [
+                        item["id"]
+                        for item in self._mine
+                        if item.get("itemId") == order.get("itemId")
+                        and item.get("type") == "sell"
+                        and item.get("rank") == max_rank
+                        and item["id"] not in {row["id"] for row in mine}
+                    ]
+                new_id = fresh[0] if fresh else ""
+            if not new_id:
+                return self._fail("Маркет создал ордер, но его номер не пришёл")
+            self._store.save_trade_link(order_id, new_id)
+            self._store.move_trade_order(new_id, self._store.trade_membership().get(order_id, ""))
+            if strategy != "manual":
+                self._store.save_trade_strategy(new_id, strategy)
+            with self._lock:
+                self._error = None
+                if strategy != "manual" and new_id not in self._queue:
+                    self._queue.insert(0, new_id)
+        except MarketError as exc:
+            self._reload_quiet(token)
+            with self._lock:
+                self._error = str(exc)
+        return self.snapshot()
+
+    def edit_order(
+        self,
+        order_id: str,
+        price: object,
+        quantity: object,
+        rank: object,
+        strategy: object = None,
+    ) -> dict:
+        with self._lock:
+            token = self._token
+            order = dict(self._find(order_id) or {})
+        if not token:
+            return self._fail("Нужен вход")
+        if not order or order.get("type") != "sell":
+            return self._fail("Ордер не найден")
+        if strategy is None:
+            chosen = self._store.trade_strategies().get(order_id, "manual")
+        else:
+            chosen = str(strategy)
+            if chosen not in STRATEGIES:
+                return self._fail("Неизвестная стратегия")
+        platinum = 9999 if chosen != "manual" else _count(price, 1)
+        amount = _count(quantity, 1)
+        if platinum is None or amount is None:
+            return self._fail("Цена и количество — целые числа от 1")
+        current_rank = order.get("rank") if isinstance(order.get("rank"), int) else None
+        next_rank = current_rank
+        if current_rank is not None:
+            if rank is None or rank == "":
+                return self._fail("Нужен ранг")
+            next_rank = _count(rank, 0)
+            if next_rank is None:
+                return self._fail("Ранг — целое число от нуля")
+            try:
+                card = self._card(str(order.get("itemId") or ""))
+            except MarketError as exc:
+                return self._fail(str(exc))
+            max_rank = card.get("maxRank")
+            if not isinstance(max_rank, int) or next_rank > max_rank:
+                return self._fail("Ранг вне диапазона этого предмета")
+            pair = self._link_pair(order_id)
+            if pair is not None:
+                expected = 0 if order_id == pair[0] else max_rank
+                if next_rank != expected:
+                    return self._fail("Ранг связанной пары не меняется. Сначала снимите связь.")
+        body = {
+            "platinum": platinum,
+            "quantity": amount,
+            "visible": order.get("visible") is not False,
+        }
+        if next_rank is not None:
+            body["rank"] = next_rank
+        if order.get("subtype"):
+            body["subtype"] = order["subtype"]
+        sockets = _sockets(order)
+        if sockets is not None:
+            body["amberStars"] = sockets[0]
+            body["cyanStars"] = sockets[1]
+        try:
+            self._client.update_order(token, order_id, body)
+            self._store.save_trade_strategy(order_id, chosen)
+            self._reload(token)
+            with self._lock:
+                if order_id in self._queue:
+                    self._queue.remove(order_id)
+                if chosen != "manual":
+                    self._queue.insert(0, order_id)
+                self._error = None
+            self._wake.set()
+        except MarketError as exc:
+            self._reload_quiet(token)
+            with self._lock:
+                self._error = str(exc)
+        return self.snapshot()
+
+    def remove_order(self, order_id: str) -> dict:
+        with self._lock:
+            token = self._token
+            order = dict(self._find(order_id) or {})
+        if not token:
+            return self._fail("Нужен вход")
+        if not order:
+            return self._fail("Ордер не найден")
+        try:
+            try:
+                self._client.delete_order(token, order_id)
+            except MarketError as exc:
+                if "404" not in str(exc):
+                    raise
+            self._store.delete_trade_link(order_id)
+            self._reload(token)
+            with self._lock:
+                self._error = None
+        except MarketError as exc:
+            self._reload_quiet(token)
+            with self._lock:
+                self._error = str(exc)
+        return self.snapshot()
+
+    def unlink(self, order_id: str) -> dict:
+        with self._lock:
+            token = self._token
+        pair = self._link_pair(order_id)
+        if not token:
+            return self._fail("Нужен вход")
+        if pair is None:
+            return self._fail("Связи нет")
+        _low, high = pair
+        try:
+            try:
+                self._client.delete_order(token, high)
+            except MarketError as exc:
+                if "404" not in str(exc):
+                    raise
+            self._store.delete_trade_link(high)
+            self._reload(token)
+            with self._lock:
+                self._error = None
+        except MarketError as exc:
+            self._reload_quiet(token)
+            with self._lock:
+                self._error = str(exc)
         return self.snapshot()
 
     def set_group_strategy(self, group_id: str, strategy: str) -> dict:
@@ -387,19 +635,28 @@ class TradeBook:
         strategies = self._store.trade_strategies()
         groups = self._store.trade_groups()
         membership = self._store.trade_membership()
+        peers: dict[str, str] = {}
+        for low, high in self._store.trade_links():
+            peers[low] = high
+            peers[high] = low
         valid = {group["id"] for group in groups}
         with self._lock:
             rows = []
             for order in self._mine:
-                slug, name, thumb = self._names.get(order["itemId"], ("", "", ""))
+                card = self._names.get(order["itemId"], {})
                 result = self._results.get(order["id"], {})
                 group_id = membership.get(order["id"], "")
                 rows.append(
                     {
                         "id": order["id"],
-                        "slug": slug,
-                        "name": name or "Загрузка",
-                        "thumb": thumb,
+                        "slug": card.get("slug") or "",
+                        "name": card.get("name") or "Загрузка",
+                        "thumb": card.get("thumb") or "",
+                        "icon": card.get("icon") or "",
+                        "mod": bool(card.get("mod")),
+                        "maxRank": card.get("maxRank"),
+                        "rank": order.get("rank") if isinstance(order.get("rank"), int) else None,
+                        "linkId": peers.get(order["id"], ""),
                         "type": order.get("type") or "sell",
                         "visible": order.get("visible") is not False,
                         "price": order.get("platinum"),
@@ -449,9 +706,15 @@ class TradeBook:
 
     def _step(self, token: str) -> None:
         with self._lock:
-            need_list = not self._mine or not self._queue and self._pass_at <= time.monotonic()
+            enabled = self._enabled
+            if not enabled:
+                self._queue = []
+                self._checking = None
+            need_list = not self._mine or (not self._queue and self._pass_at <= time.monotonic())
         if need_list:
-            self._load(token)
+            self._load(token, enabled)
+            return
+        if not enabled:
             return
         with self._lock:
             order_id = self._queue.pop(0) if self._queue else None
@@ -470,7 +733,7 @@ class TradeBook:
             with self._lock:
                 self._checking = None
 
-    def _load(self, token: str) -> None:
+    def _load(self, token: str, price: bool) -> None:
         if self._user_id is None:
             self._user_id = str(self._client.me(token)["id"])
         mine = self._client.my_orders(token)
@@ -479,18 +742,22 @@ class TradeBook:
             self._mine = mine
             self._error = None
             known = {order["id"] for order in mine}
-            self._queue = [
-                order["id"]
-                for order in mine
-                if order.get("type") == "sell"
-                and strategies.get(order["id"], "manual") != "manual"
-                and order["id"] not in self._queue
-            ]
+            if price:
+                self._queue = [
+                    order["id"]
+                    for order in mine
+                    if order.get("type") == "sell"
+                    and strategies.get(order["id"], "manual") != "manual"
+                    and order["id"] not in self._queue
+                ]
+            else:
+                self._queue = []
             self._results = {key: value for key, value in self._results.items() if key in known}
             self._pass_at = time.monotonic() + PASS_SECONDS
+        self._prune_links(known)
         print(f"Портфель: своих ордеров {len(mine)}", flush=True)
         for item_id in {order.get("itemId") for order in mine if order.get("itemId")}:
-            self._describe(str(item_id))
+            self._card(str(item_id))
 
     def _price(self, token: str, order: dict, enabled: bool, floor: int) -> None:
         slug, name, _thumb = self._describe(order["itemId"])
@@ -521,13 +788,48 @@ class TradeBook:
             print(f"Портфель: {name} {current} → {target}", flush=True)
         if result["frozen"] and order["id"] not in self._frozen:
             self._frozen.add(order["id"])
-            self._inbox.push("Портфель", f"{name}: цена замерла", "/trade")
+            label = name
+            variant = _variant(order)
+            if variant:
+                label = f"{name}, {variant}"
+            self._inbox.push(
+                "Портфель",
+                f"{label}: онлайн-цена ниже половины за 90 дней, ордер не трогаем",
+                "/trade",
+            )
         elif not result["frozen"]:
             self._frozen.discard(order["id"])
         with self._lock:
             self._results[order["id"]] = result
 
+    def _opening_price(self, order: dict, rank: int, strategy: str, floor: int) -> int:
+        """Цена нового максимального ранга до публикации, чтобы не светить цену нулевого."""
+        slug, _, _ = self._describe(str(order.get("itemId") or ""))
+        probe = dict(order)
+        probe["id"] = ""
+        probe["rank"] = rank
+        book = self._client.orders(slug)
+        with self._lock:
+            user_id = self._user_id or ""
+        prices = sorted(item for item in competitor_prices(book, probe, user_id) if item > 0)
+        subtype = order.get("subtype") or None
+        daily_wa, long_wa, _, stable = self._cached_stats(slug, subtype, rank)
+        result = advise(10**9, prices, daily_wa, long_wa, 0, floor, strategy, stable)
+        target = result.get("target")
+        if isinstance(target, int) and target >= 1 and not result.get("frozen"):
+            return target
+        if result.get("frozen") and long_wa:
+            return max(floor, int(long_wa + 0.5))
+        if prices:
+            index = min(2, len(prices) - 1) if strategy == "fast" else len(prices) - 1
+            return max(floor, prices[index])
+        return 9999
+
     def _describe(self, item_id: str) -> tuple[str, str, str]:
+        card = self._card(item_id)
+        return card["slug"], card["name"], card["thumb"]
+
+    def _card(self, item_id: str) -> dict:
         with self._lock:
             cached = self._names.get(item_id)
         if cached:
@@ -538,10 +840,79 @@ class TradeBook:
         english = i18n.get("en") or {}
         name = russian.get("name") or english.get("name") or raw["slug"]
         thumb = _asset(russian.get("thumb") or english.get("thumb") or "")
-        described = (raw["slug"], name, thumb)
+        icon = _asset(russian.get("icon") or english.get("icon") or "")
+        max_rank = raw.get("maxRank")
+        card = {
+            "slug": raw["slug"],
+            "name": name,
+            "thumb": thumb,
+            "icon": icon or thumb,
+            "mod": "mod" in set(raw.get("tags") or []),
+            "maxRank": max_rank if isinstance(max_rank, int) else None,
+        }
         with self._lock:
-            self._names[item_id] = described
-        return described
+            self._names[item_id] = card
+        return card
+
+    def _find(self, order_id: str) -> dict | None:
+        return next((item for item in self._mine if item["id"] == order_id), None)
+
+    def _peer_of(self, order_id: str) -> str:
+        pair = self._link_pair(order_id)
+        if pair is None:
+            return ""
+        low, high = pair
+        return high if order_id == low else low
+
+    def _link_pair(self, order_id: str) -> tuple[str, str] | None:
+        for low, high in self._store.trade_links():
+            if order_id in (low, high):
+                return low, high
+        return None
+
+    def _prune_links(self, known: set[str]) -> None:
+        for low, high in self._store.trade_links():
+            if low not in known or high not in known:
+                self._store.delete_trade_link(low)
+
+    def _reduce_stock(self, token: str, peer: dict) -> bool:
+        if not peer or not peer.get("id"):
+            return True
+        quantity = _whole(peer.get("quantity")) or 0
+        if quantity <= 1:
+            self._client.delete_order(token, peer["id"])
+            return True
+        body = {
+            "quantity": quantity - 1,
+            "platinum": _whole(peer.get("platinum")) or 1,
+            "visible": peer.get("visible") is not False,
+        }
+        if isinstance(peer.get("rank"), int):
+            body["rank"] = peer["rank"]
+        self._client.update_order(token, peer["id"], body)
+        return False
+
+    def _reload(self, token: str) -> None:
+        mine = self._client.my_orders(token)
+        known = {order["id"] for order in mine}
+        self._prune_links(known)
+        with self._lock:
+            self._mine = mine
+            self._queue = [item for item in self._queue if item in known]
+            self._results = {key: value for key, value in self._results.items() if key in known}
+        for item_id in {order.get("itemId") for order in mine if order.get("itemId")}:
+            self._card(str(item_id))
+
+    def _reload_quiet(self, token: str) -> None:
+        try:
+            self._reload(token)
+        except MarketError:
+            return
+
+    def _fail(self, message: str) -> dict:
+        with self._lock:
+            self._error = message
+        return self.snapshot()
 
     def _cached_stats(
         self,

@@ -2,58 +2,220 @@
 
 from __future__ import annotations
 
+import itertools
+import math
 import threading
 import time
 
-from market import MarketClient, MarketError
+from market import MarketClient, MarketError, set_lane
 
 MAX_RANK = 8
 RANK_PLATINUM = 14
 ONLINE = {"online", "ingame"}
 BOOK_SECONDS = 90
+REFRESH_SECONDS = 150
+POLARITIES = {"madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"}
 
 
 class RivenBook:
     def __init__(self, client: MarketClient) -> None:
         self._client = client
         self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._token: str | None = None
         self._weapons: dict[str, str] = {}
         self._images: dict[str, str] = {}
         self._stats: dict[str, str] = {}
+        self._weapon_data: dict[str, dict] = {}
+        self._attribute_data: dict[str, dict] = {}
         self._books: dict[tuple, tuple[float, list[Offer]]] = {}
         self._searches: dict[tuple, tuple[float, list]] = {}
         self._mine: dict[str, dict] = {}
+        self._rows: list[dict] | None = None
+        self._loaded_at = 0.0
+        self._error = ""
+        self._warm_done = 0
+        self._warm_total = 3
+        threading.Thread(target=self._loop, name="rivens", daemon=True).start()
+
+    def set_token(self, token: str) -> None:
+        with self._lock:
+            if token == self._token:
+                return
+            self._token = token
+            self._rows = None
+            self._mine = {}
+            self._error = ""
+            self._loaded_at = 0.0
+            self._warm_done = 0
+        self._wake.set()
+
+    def progress(self) -> dict:
+        with self._lock:
+            loaded = self._rows is not None
+            done_count = min(self._warm_done, self._warm_total)
+            if loaded:
+                stage = "done"
+            elif self._warm_done < 2:
+                stage = "dictionaries"
+            else:
+                stage = "auctions"
+            return {
+                "done": loaded or bool(self._error),
+                "loaded": loaded,
+                "stage": stage,
+                "total": self._warm_total,
+                "doneCount": done_count,
+                "auctionsTotal": max(0, self._warm_total - 2),
+                "auctionsDone": max(0, done_count - 2),
+                "error": "" if loaded else self._error,
+            }
 
     def snapshot(self, token: str) -> dict:
+        self.set_token(token)
+        with self._lock:
+            if self._rows is None:
+                return {"rows": [], "error": self._error, "warming": True}
+            return {"rows": [_public(row) for row in self._rows], "error": "", "warming": False}
+
+    def options(self) -> dict:
         try:
             self._ensure_names()
-            auctions = self._client.my_auctions(token)
         except MarketError as exc:
-            return {"rows": [], "error": str(exc)}
-        rows = []
-        for auction in auctions:
-            if auction.get("closed") is True:
-                continue
-            item = auction.get("item") if isinstance(auction.get("item"), dict) else {}
-            if item.get("type") != "riven" or auction.get("is_direct_sell") is not True:
-                continue
-            if not isinstance(auction.get("buyout_price"), int):
-                continue
-            rows.append(self._row(auction, item))
-        rows.sort(key=lambda row: (row["weapon"], row["roll"]))
+            return {"error": str(exc)}
         with self._lock:
-            self._mine = {row["id"]: row for row in rows}
-        return {"rows": [_public(row) for row in rows], "error": ""}
+            weapons = sorted(self._weapon_data.values(), key=lambda row: row["name"].casefold())
+            attributes = sorted(self._attribute_data.values(), key=lambda row: row["name"].casefold())
+            return {
+                "weapons": [dict(row) for row in weapons],
+                "attributes": [dict(row) for row in attributes],
+                "polarities": sorted(POLARITIES),
+            }
+
+    def create(self, token: str, payload: dict) -> dict:
+        prepared = self._prepare_stats(payload)
+        if isinstance(prepared, dict):
+            return prepared
+        weapon, stats, attributes = prepared
+        name = payload.get("name")
+        names = _riven_names([stat["url_name"] for stat in stats if stat["positive"]], attributes)
+        if name not in names:
+            return {"error": "Выберите название из предложенных вариантов"}
+        mastery = _integer(payload.get("mastery"), 8, 16)
+        rank = _integer(payload.get("rank"), 0, MAX_RANK)
+        rolls = _integer(payload.get("rerolls"), 0, 1000000)
+        price = _integer(payload.get("price"), 1, 1000000)
+        polarity = payload.get("polarity")
+        if mastery is None:
+            return {"error": "Уровень мастерства — целое число от 8 до 16"}
+        if rank is None:
+            return {"error": "Ранг мода — целое число от 0 до 8"}
+        if rolls is None:
+            return {"error": "Рероллы — целое неотрицательное число"}
+        if price is None:
+            return {"error": "Цена — целое число от 1"}
+        if not isinstance(polarity, str) or polarity not in POLARITIES:
+            return {"error": "Выберите полярность"}
+        body = {
+            "note": "",
+            "starting_price": price,
+            "buyout_price": price,
+            "minimal_reputation": 0,
+            "minimal_increment": 1,
+            "private": False,
+            "item": {
+                "attributes": stats,
+                "name": name,
+                "mastery_level": mastery,
+                "re_rolls": rolls,
+                "weapon_url_name": weapon["slug"],
+                "polarity": polarity,
+                "mod_rank": rank,
+                "type": "riven",
+            },
+        }
+        try:
+            self._client.create_auction(token, body)
+        except MarketError as exc:
+            return {"error": str(exc)}
+        self._load(token)
+        return {"ok": True}
+
+    def _prepare_stats(self, payload: dict) -> tuple | dict:
+        try:
+            self._ensure_names()
+        except MarketError as exc:
+            return {"error": str(exc)}
+        weapon_slug = payload.get("weapon")
+        with self._lock:
+            weapon = self._weapon_data.get(weapon_slug) if isinstance(weapon_slug, str) else None
+            attributes = dict(self._attribute_data)
+        if weapon is None:
+            return {"error": "Выберите оружие из списка"}
+
+        raw_stats = payload.get("attributes")
+        if not isinstance(raw_stats, list) or not 2 <= len(raw_stats) <= 4:
+            return {"error": "Нужны две или три положительные характеристики и не более одной отрицательной"}
+        stats = []
+        seen = set()
+        positive_count = 0
+        negative_count = 0
+        for raw in raw_stats:
+            if not isinstance(raw, dict) or not isinstance(raw.get("positive"), bool):
+                return {"error": "Характеристики заполнены неверно"}
+            slug = raw.get("slug")
+            stat = attributes.get(slug) if isinstance(slug, str) else None
+            if stat is None or slug in seen:
+                return {"error": "Характеристики должны быть из списка и не повторяться"}
+            seen.add(slug)
+            positive = raw["positive"]
+            if positive:
+                positive_count += 1
+                if stat["negativeOnly"]:
+                    return {"error": f"«{stat['name']}» бывает только отрицательной характеристикой"}
+            else:
+                negative_count += 1
+                if stat["positiveOnly"]:
+                    return {"error": f"«{stat['name']}» бывает только положительной характеристикой"}
+            if stat["exclusiveTo"] and weapon["rivenType"] not in stat["exclusiveTo"]:
+                return {"error": f"«{stat['name']}» несовместима с этим оружием"}
+            value = raw.get("value")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value == 0:
+                return {"error": f"Укажите ненулевое значение для «{stat['name']}»"}
+            stats.append({"positive": positive, "value": value, "url_name": slug})
+        if positive_count not in (2, 3) or negative_count > 1 or negative_count != len(stats) - positive_count:
+            return {"error": "Нужны две или три положительные характеристики и не более одной отрицательной"}
+        return weapon, stats, attributes
+
+    def quote_new(self, token: str, payload: dict) -> dict:
+        prepared = self._prepare_stats(payload)
+        if isinstance(prepared, dict):
+            return prepared
+        weapon, stats, _attributes = prepared
+        rank = _integer(payload.get("rank"), 0, MAX_RANK)
+        if rank is None:
+            return {"error": "Ранг мода — целое число от 0 до 8"}
+        row = {
+            "id": "",
+            "weaponSlug": weapon["slug"],
+            "positiveSlugs": [stat["url_name"] for stat in stats if stat["positive"]],
+            "negativeSlug": next((stat["url_name"] for stat in stats if not stat["positive"]), ""),
+            "maxRank": rank == MAX_RANK,
+            "rollKind": sum(stat["positive"] for stat in stats) == 3 and any(not stat["positive"] for stat in stats),
+        }
+        try:
+            book = self._book(row["weaponSlug"], [row])
+        except MarketError as exc:
+            return {"error": str(exc)}
+        estimate, _kind = quote(row, book)
+        return {"estimate": estimate}
 
     def quote_one(self, token: str, auction_id: str) -> dict:
         row = self._remembered(auction_id)
         if row is None:
-            board = self.snapshot(token)
-            if board.get("error") and not board.get("rows"):
-                return {"error": board["error"]}
-            row = self._remembered(auction_id)
-        if row is None:
-            return {"error": "Такого мода на аукционе нет"}
+            self.set_token(token)
+            self._wake.set()
+            return {"error": "Данные ещё загружаются, попробуйте через пару секунд"}
         try:
             book = self._book(row["weaponSlug"], [row])
         except MarketError as exc:
@@ -77,6 +239,7 @@ class RivenBook:
                 "visible": row["visible"],
             })
         except MarketError as exc:
+            self._stale()
             return {"error": str(exc)}
         with self._lock:
             current = self._mine.get(auction_id)
@@ -91,21 +254,75 @@ class RivenBook:
         try:
             self._client.close_auction(token, auction_id)
         except MarketError as exc:
+            self._stale()
             return {"error": str(exc)}
         with self._lock:
             self._mine.pop(auction_id, None)
+            if self._rows is not None:
+                self._rows = [row for row in self._rows if row["id"] != auction_id]
         return {"ok": True}
 
     def _known(self, token: str, auction_id: str) -> dict | str:
         row = self._remembered(auction_id)
         if row is None:
-            board = self.snapshot(token)
-            if board.get("error") and not board.get("rows"):
-                return str(board["error"])
-            row = self._remembered(auction_id)
-        if row is None:
-            return "Такого мода на аукционе нет"
+            self.set_token(token)
+            self._wake.set()
+            return "Данные ещё загружаются, попробуйте через пару секунд"
         return row
+
+    def _stale(self) -> None:
+        """Мутация уперлась в маркет — кэш невалиден, тянем свежий в фоне."""
+        with self._lock:
+            self._loaded_at = 0.0
+        self._wake.set()
+
+    def _loop(self) -> None:
+        set_lane("rivens")
+        while True:
+            with self._lock:
+                token = self._token
+                fresh = token is not None and self._rows is not None and time.monotonic() - self._loaded_at < REFRESH_SECONDS
+            if token and not fresh:
+                self._load(token)
+                continue
+            self._wake.wait(timeout=1.0)
+            self._wake.clear()
+
+    def _load(self, token: str) -> None:
+        with self._lock:
+            self._warm_done = 2 if (self._weapons and self._stats) else 0
+            self._warm_total = 3
+        try:
+            self._ensure_names()
+            with self._lock:
+                self._warm_done = 2
+            auctions = self._client.my_auctions(token)
+            with self._lock:
+                self._warm_total = len(auctions) + 2
+            rows = []
+            done = 2
+            for auction in auctions:
+                done += 1
+                with self._lock:
+                    self._warm_done = done
+                if auction.get("closed") is True:
+                    continue
+                item = auction.get("item") if isinstance(auction.get("item"), dict) else {}
+                if item.get("type") != "riven" or auction.get("is_direct_sell") is not True:
+                    continue
+                if not isinstance(auction.get("buyout_price"), int):
+                    continue
+                rows.append(self._row(auction, item))
+            rows.sort(key=lambda row: (row["weapon"], row["roll"]))
+            with self._lock:
+                self._mine = {row["id"]: row for row in rows}
+                self._rows = rows
+                self._loaded_at = time.monotonic()
+                self._error = ""
+                self._warm_done = self._warm_total
+        except MarketError as exc:
+            with self._lock:
+                self._error = str(exc)
 
     def _book(self, weapon: str, rows: list[dict]) -> list[Offer]:
         now = time.monotonic()
@@ -180,6 +397,7 @@ class RivenBook:
             "negativeSlug": negative_slug,
             "rank": rank,
             "maxRank": rank == MAX_RANK,
+            "polarity": str(item.get("polarity") or "").lower(),
             "price": auction.get("buyout_price"),
             "note": note,
             "minimalReputation": reputation,
@@ -197,15 +415,60 @@ class RivenBook:
         with self._lock:
             if self._weapons and self._stats:
                 return
-            for weapon in self._client.riven_weapons():
+        weapons = self._client.riven_weapons()
+        attributes = self._client.riven_attributes()
+        with self._lock:
+            for weapon in weapons:
                 slug = str(weapon.get("slug") or "")
                 if slug:
-                    self._weapons[slug] = _ru_name(weapon) or slug
+                    name = _ru_name(weapon) or slug
+                    self._weapons[slug] = name
                     self._images[slug] = _picture(weapon)
-            for stat in self._client.riven_attributes():
+                    self._weapon_data[slug] = {
+                        "slug": slug,
+                        "name": name,
+                        "rivenType": str(weapon.get("rivenType") or ""),
+                    }
+            for stat in attributes:
                 slug = str(stat.get("slug") or "")
                 if slug:
                     self._stats[slug] = _ru_name(stat) or slug
+                    exclusive = stat.get("exclusiveTo")
+                    self._attribute_data[slug] = {
+                        "slug": slug,
+                        "name": self._stats[slug],
+                        "prefix": str(stat.get("prefix") or ""),
+                        "suffix": str(stat.get("suffix") or ""),
+                        "unit": str(stat.get("unit") or ""),
+                        "exclusiveTo": exclusive if isinstance(exclusive, list) else [],
+                        "positiveOnly": stat.get("positiveOnly") is True,
+                        "negativeOnly": stat.get("negativeOnly") is True,
+                        "positiveIsNegative": stat.get("positiveIsNegative") is True,
+                    }
+
+
+def _integer(value: object, minimum: int, maximum: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        return None
+    return value
+
+
+def _riven_names(slugs: list[str], attributes: dict[str, dict]) -> list[str]:
+    names = []
+    for core, last in itertools.permutations(slugs, 2):
+        core_name = attributes[core]["prefix"]
+        suffix = attributes[last]["suffix"]
+        if not core_name or not suffix:
+            continue
+        prefixes = [slug for slug in slugs if slug not in (core, last)]
+        if prefixes:
+            for prefix in prefixes:
+                name = attributes[prefix]["prefix"]
+                if name:
+                    names.append(f"{name.lower()}-{core_name.lower()}{suffix.lower()}")
+        else:
+            names.append(f"{core_name.lower()}{suffix.lower()}")
+    return names
 
 
 class Offer:
@@ -359,6 +622,7 @@ def _public(row: dict) -> dict:
         "positives": row["positives"],
         "negative": row["negative"],
         "rank": row["rank"],
+        "polarity": row["polarity"],
         "price": row["price"],
         "visible": row["visible"],
     }

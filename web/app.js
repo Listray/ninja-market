@@ -2,10 +2,11 @@ const state = {
   board: null,
   sortKey: "ratio",
   sortDir: "desc",
-  sets: false,
   buckets: new Set(["15", "25", "45", "65", "100"]),
-  query: "",
-  minVolume: 0,
+  deals: false,
+  dealDucats: 0,
+  dealRatio: 0,
+  statusText: "",
   waiting: new Map(),
 };
 
@@ -13,17 +14,14 @@ const rowsEl = document.querySelector("#rows");
 const emptyEl = document.querySelector("#empty");
 const statusEl = document.querySelector("#status");
 const errorEl = document.querySelector("#error");
-const scanLabel = document.querySelector("#scan-label");
 const numberFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const countFormat = new Intl.NumberFormat("ru-RU");
-const liveCells = new Map();
 const iconButtons = new Map();
 const PART_BUCKETS = new Set(["15", "25", "45", "65", "100"]);
+const TRADE_QUANTITY = 6;
 
-document.querySelector("#show-sets").addEventListener("change", (event) => {
-  state.sets = event.target.checked;
-  render();
-});
+paintSkeletonRows(rowsEl, 10, 5);
+
 document.querySelectorAll("[data-bucket]").forEach((button) => {
   button.addEventListener("click", () => {
     const bucket = button.dataset.bucket;
@@ -33,16 +31,11 @@ document.querySelectorAll("[data-bucket]").forEach((button) => {
     render();
   });
 });
-document.querySelector("#search").addEventListener("input", (event) => {
-  state.query = event.target.value.trim().toLowerCase();
-  render();
+document.querySelector("#only-deals").addEventListener("change", (event) => {
+  state.deals = event.target.checked;
+  if (state.deals) loadThresholds().then(render);
+  else render();
 });
-document.querySelector("#min-volume").addEventListener("input", (event) => {
-  state.minVolume = Number(event.target.value) || 0;
-  render();
-});
-document.querySelector("#refresh").addEventListener("click", () => load(true));
-document.querySelector("#scan").addEventListener("click", () => requestOrders());
 document.querySelectorAll("th button").forEach((button) => {
   button.addEventListener("click", () => {
     const key = button.dataset.sort;
@@ -62,20 +55,29 @@ function setPressed(button, on) {
   button.classList.toggle("is-on", on);
 }
 
-async function load(force) {
-  const refresh = document.querySelector("#refresh");
-  refresh.disabled = true;
-  if (force || !state.board) statusEl.textContent = force ? "Обновляю…" : "Загрузка…";
+async function loadThresholds() {
   try {
-    const response = await fetch(force ? "/api/refresh" : "/api/board", { method: force ? "POST" : "GET" });
+    const response = await fetch("/api/controls");
+    if (!response.ok) return;
+    const data = await response.json();
+    state.dealDucats = Number(data.orders?.notifyDucats) || 0;
+    state.dealRatio = Number(data.orders?.notifyRatio) || 0;
+  } catch (error) {
+    return;
+  }
+}
+
+async function load() {
+  if (!state.board) statusEl.textContent = "Загрузка…";
+  try {
+    const response = await fetch("/api/board");
     state.board = await response.json();
   } catch (error) {
     errorEl.hidden = false;
     errorEl.textContent = "Нет связи с локальным сервером.";
-    refresh.disabled = false;
     return;
   }
-  refresh.disabled = false;
+  loadThresholds();
   render();
 }
 
@@ -109,21 +111,26 @@ async function pollLive() {
       if (!row.live || row.live.fetchedAt !== next.fetchedAt || row.live.price !== next.price) changed = true;
       row.live = next;
     }
-    if ((state.sortKey === "live" || state.sortKey === "ratio") && changed) render();
+    if (state.sortKey === "ratio" && changed) render();
     else patchLive();
   } catch (error) {
     return;
   }
 }
 
+function paintStatus() {
+  let text = state.statusText;
+  const scan = state.board?.scan;
+  if (scan?.running) text += ` · поиск ордеров ${countFormat.format(scan.done)}/${countFormat.format(scan.total)}`;
+  statusEl.textContent = text;
+}
+
 function render() {
   const board = state.board;
   if (!board) return;
-  const frameStamp = board.frames?.day;
-  const when = frameStamp ? new Date(frameStamp).toLocaleString("ru-RU") : "нет данных";
   const visible = (board.rows || []).filter(matches).sort(compare);
-  statusEl.textContent = `Показано ${countFormat.format(visible.length)} из ${countFormat.format((board.rows || []).length)} · сутки ${when}`;
-  liveCells.clear();
+  state.statusText = `Показано ${countFormat.format(visible.length)} из ${countFormat.format((board.rows || []).length)}`;
+  paintStatus();
   iconButtons.clear();
   rowsEl.replaceChildren();
   emptyEl.hidden = visible.length !== 0;
@@ -132,13 +139,17 @@ function render() {
 }
 
 function matches(row) {
-  if (row.isSet) {
-    if (!state.sets) return false;
-  } else if (!state.buckets.has(row.bucket)) return false;
-  const stats = row.day;
-  if (!stats) return false;
-  if (state.minVolume && (stats.volume || 0) < state.minVolume) return false;
-  if (state.query && !row.name.toLowerCase().includes(state.query)) return false;
+  if (!state.buckets.has(row.bucket)) return false;
+  if (!row.day) return false;
+  if (state.deals && !isDeal(row)) return false;
+  return true;
+}
+
+function isDeal(row) {
+  if (state.dealDucats <= 0 && state.dealRatio <= 0) return false;
+  if (!row.ducats || !row.live || !row.live.price) return false;
+  if (state.dealDucats > 0 && row.ducats * TRADE_QUANTITY < state.dealDucats) return false;
+  if (state.dealRatio > 0 && row.ducats / row.live.price < state.dealRatio) return false;
   return true;
 }
 
@@ -156,7 +167,6 @@ function compare(left, right) {
 function valueOf(row) {
   if (state.sortKey === "name") return row.name;
   if (state.sortKey === "ducats") return row.ducats;
-  if (state.sortKey === "live") return row.live ? row.live.price : null;
   if (state.sortKey === "ratio") return buyRatio(row);
   const stats = row.day || {};
   if (state.sortKey === "volume") return stats.volume;
@@ -167,10 +177,6 @@ function buyRatio(row) {
   if (!row.ducats) return null;
   const live = row.live && row.live.price;
   if (live) return row.ducats / live;
-  if (row.isSet) {
-    const price = (row.day || {}).price;
-    if (price) return row.ducats / price;
-  }
   return null;
 }
 
@@ -187,17 +193,23 @@ function renderRow(row) {
   link.rel = "noopener";
   link.textContent = row.name;
   wrap.appendChild(link);
+  if (row.live && row.live.seller) {
+    wrap.appendChild(whisperButton({
+      seller: row.live.seller,
+      name: row.name,
+      nameEn: row.nameEn,
+      quantity: row.live.quantity || 1,
+      price: row.live.price,
+    }));
+  }
   if (row.isSet) wrap.appendChild(badge("комплект"));
   if (row.vaulted) wrap.appendChild(badge("хранилище"));
   name.appendChild(wrap);
-  const live = document.createElement("td");
-  liveCells.set(row.slug, live);
   tr.append(
     name,
     textCell(buyRatio(row) == null ? "—" : numberFormat.format(buyRatio(row))),
     textCell(stats.volume == null ? "—" : countFormat.format(stats.volume)),
     textCell(stats.price == null ? "—" : numberFormat.format(stats.price)),
-    live,
     textCell(row.ducats == null ? "—" : countFormat.format(row.ducats)),
   );
   return tr;
@@ -224,45 +236,15 @@ function patchLive() {
   for (const row of state.board?.rows || []) {
     const seen = state.waiting.get(row.slug);
     if (seen !== undefined && row.live && row.live.fetchedAt !== seen) state.waiting.delete(row.slug);
-    const cell = liveCells.get(row.slug);
-    if (!cell) continue;
-    paintLive(cell, row);
   }
   for (const [slug, button] of iconButtons) {
     const busy = state.waiting.has(slug) || scan?.current === slug;
     button.classList.toggle("is-busy", busy);
   }
-  if (scan?.running) scanLabel.textContent = `Поиск ордеров ${countFormat.format(scan.done)}/${countFormat.format(scan.total)}`;
-  else scanLabel.textContent = "Поиск ордеров";
+  paintStatus();
   const message = state.board?.error || scan?.error || "";
   errorEl.hidden = !message;
   errorEl.textContent = message;
-}
-
-function paintLive(cell, row) {
-  const wa = (row.day || {}).price;
-  cell.textContent = formatLive(row.live);
-  cell.title = liveTitle(row.live);
-  cell.className = ppilClass(row.live, wa);
-}
-
-function ppilClass(live, wa) {
-  if (!live || live.price == null || wa == null || wa <= 0) return "";
-  if (live.price >= wa * 1.5) return "ppil-red";
-  if (live.price < wa + 1) return "ppil-green";
-  return "ppil-yellow";
-}
-
-function formatLive(live) {
-  if (!live) return "";
-  if (live.price == null) return "—";
-  return numberFormat.format(live.price);
-}
-
-function liveTitle(live) {
-  if (!live || live.price == null) return "";
-  const seller = live.seller ? ` · ${live.seller}` : "";
-  return `${countFormat.format(live.quantity)} шт.${seller}`;
 }
 
 function badge(text) {
@@ -278,6 +260,6 @@ function textCell(text) {
   return td;
 }
 
-load(false);
-setInterval(() => load(false), 60000);
+load();
+setInterval(load, 60000);
 setInterval(pollLive, 2000);

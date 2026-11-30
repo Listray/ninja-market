@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ducats import board, refresh
 from flip import FlipScanner
 from inbox import Inbox
-from market import MarketClient, MarketError
+from market import MarketClient, MarketError, set_lane, SCHEDULER
 from orders import OrderScanner
 from session import Sessions
 from store import Store
@@ -18,8 +21,32 @@ from rivens import RivenBook
 from trading import STRATEGIES, TradeBook
 from vosfor import VosforBook
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+
+# Консоль Windows по умолчанию в cp1251: стрелки и юникод в логах её роняют.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 HOST = "127.0.0.1"
 PORT = 8734
+# Метка запуска процесса: «пропустить прогрев» действует только в рамках неё.
+EPOCH = str(int(time.time()))
+_warm_peak = 0
+
+
+class QuietServer(ThreadingHTTPServer):
+    """Браузер волен оборвать соединение в любой момент — это не ошибка приложения."""
+
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
 PAGES = {
     "/login": "web/login.html",
     "/home": "web/home.html",
@@ -52,14 +79,24 @@ FILES = {
 }
 
 store = Store()
-client = MarketClient()
-scanner = OrderScanner(client, store)
-sessions = Sessions(store)
+profile_lock = threading.Lock()
+profile_cache: dict[str, tuple[float, dict]] = {}
+PROFILE_TTL = 30.0
+# Хендлеры и ривены: короткий таймаут, мало попыток — юзер не должен ждать минуты.
+client = MarketClient(timeout=12.0, attempts=3)
+# Фоновые циклы модулей: терпеливее, но без бесконечного залипания.
+trade_client = MarketClient(timeout=25.0, attempts=4)
+flip_client = MarketClient(timeout=25.0, attempts=4)
+vosfor_client = MarketClient(timeout=25.0, attempts=4)
+# Тяжёлый фон: сканер сотен позиций и обновление доски держат полный запас ретраев.
+scan_client = MarketClient(timeout=45.0, attempts=6)
 inbox = Inbox()
-flip = FlipScanner(client, store, inbox, scanner)
-trade = TradeBook(client, store, inbox, scanner, sessions)
+scanner = OrderScanner(scan_client, store, inbox)
+sessions = Sessions(store)
+flip = FlipScanner(flip_client, store, inbox, scanner)
+trade = TradeBook(trade_client, store, inbox, scanner, sessions)
 rivens = RivenBook(client)
-vosfor = VosforBook(client, store)
+vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
 
 
@@ -78,7 +115,7 @@ def refresh_board() -> dict:
         payload["refreshing"] = True
         return payload
     try:
-        refresh(client, store)
+        refresh(scan_client, store)
         payload = view()
         payload["refreshing"] = False
         return payload
@@ -93,8 +130,19 @@ def refresh_board() -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    # HTTP/1.1: keep-alive вместо нового TCP на каждый файл.
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/desktop/resume":
+            remembered = store.remembered_sessions()
+            session = sessions.get(remembered[0]["id"]) if remembered else None
+            if session and session.get("kind") == "user" and session.get("token"):
+                self._redirect("/home", session_id=remembered[0]["id"])
+            else:
+                self._redirect("/login")
+            return
         if path == "/":
             self._redirect("/home" if self._session() else "/login")
             return
@@ -123,8 +171,43 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(trade.snapshot())
             return
+        if path == "/api/trade/items":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.item_options())
+            return
+        if path == "/api/controls":
+            self._send_json(self._controls())
+            return
         if path == "/api/vosfor":
             self._send_json(vosfor.snapshot())
+            return
+        if path == "/api/warmup":
+            global _warm_peak
+            user = self._user()
+            if not user:
+                self._send_json({"done": True, "guest": True, "epoch": EPOCH})
+                return
+            trade_warm = trade.progress()
+            riven_warm = rivens.progress()
+            done = trade_warm["done"] and riven_warm["done"]
+            total = trade_warm["total"] + riven_warm["total"]
+            walked = trade_warm["doneCount"] + riven_warm["doneCount"]
+            if done:
+                percent = 100
+                _warm_peak = 0
+                SCHEDULER.clear_focus()
+            else:
+                SCHEDULER.focus({"trade", "rivens"})
+                # Процент от суммарных шагов, монотонный: total обоих модулей
+                # растёт на лету, без зажима бар бы шёл назад.
+                percent = int(100 * walked / total) if total > 0 else 0
+                if walked == 0:
+                    _warm_peak = 0
+                _warm_peak = max(_warm_peak, percent)
+                percent = _warm_peak
+            self._send_json({"done": done, "percent": percent, "epoch": EPOCH, "trade": trade_warm, "rivens": riven_warm})
             return
         if path == "/api/rivens":
             user = self._user()
@@ -132,6 +215,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(rivens.snapshot(user["token"]))
+            return
+        if path == "/api/rivens/options":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.options())
             return
         if path == "/home" and self._session() is None:
             self._redirect("/login")
@@ -158,6 +247,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/guest":
             session_id = sessions.guest()
             self._send_json(sessions.public(sessions.get(session_id)), session_id=session_id)
+            return
+        if path == "/api/rivens/create":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.create(user["token"], payload))
+            return
+        if path == "/api/rivens/quote-new":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.quote_new(user["token"], payload))
             return
         if path == "/api/rivens/quote":
             user = self._user()
@@ -195,6 +298,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             sessions.drop(self._cookie("nm_session"))
             trade.set_token(sessions.any_token())
+            rivens.set_token(sessions.any_token() or "")
             self._send_json({"ok": True}, clear=True)
             return
         if path == "/api/trade/settings":
@@ -269,6 +373,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(trade.link_max(str(payload.get("id") or "")))
             return
+        if path == "/api/trade/create":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.create_order(payload))
+            return
         if path == "/api/trade/edit":
             if not self._user():
                 self._send_json({"error": "Нужен вход"}, status=401)
@@ -296,11 +406,61 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(trade.unlink(str(payload.get("id") or "")))
             return
         if path == "/api/notifications/read":
-            inbox.read(str(payload.get("id") or ""))
+            if payload.get("all"):
+                inbox.read_all()
+            else:
+                inbox.read(str(payload.get("id") or ""))
             self._send_json({"items": inbox.list()})
+            return
+        if path == "/api/vosfor/hide":
+            if payload.get("reset"):
+                vosfor.unhide_all()
+            else:
+                vosfor.hide(str(payload.get("id") or ""))
+            self._send_json({"ok": True})
             return
         if path == "/api/refresh":
             self._send_json(refresh_board())
+            return
+        if path == "/api/controls":
+            trade_part = payload.get("trade")
+            if isinstance(trade_part, dict):
+                if "enabled" in trade_part:
+                    trade.set_enabled(bool(trade_part["enabled"]))
+                if "notify" in trade_part:
+                    trade.set_notify(bool(trade_part["notify"]))
+                if "floor" in trade_part:
+                    trade.update_settings(trade.autofollow(), int(trade_part["floor"]))
+                if not trade.autofollow():
+                    trade.set_notify(False)
+            flip_part = payload.get("flip")
+            if isinstance(flip_part, dict):
+                current = flip.settings()
+                enabled = bool(flip_part.get("enabled", current["enabled"]))
+                notify = bool(flip_part.get("notify", current["notify"])) and enabled
+                flip.update_settings(
+                    enabled,
+                    notify,
+                    int(flip_part.get("notifyMin", current["notifyMin"])),
+                )
+            vosfor_part = payload.get("vosfor")
+            if isinstance(vosfor_part, dict) and "mode" in vosfor_part:
+                vosfor.set_mode(str(vosfor_part["mode"]))
+            orders_part = payload.get("orders")
+            if isinstance(orders_part, dict):
+                if "enabled" in orders_part:
+                    scanner.set_enabled(bool(orders_part["enabled"]))
+                if any(key in orders_part for key in ("notify", "notifyDucats", "notifyRatio")):
+                    current = scanner.notify_settings()
+                    scanner.set_notify(
+                        bool(orders_part.get("notify", current["notify"])),
+                        orders_part.get("notifyDucats"),
+                        orders_part.get("notifyRatio"),
+                    )
+                if not scanner.status()["enabled"]:
+                    current = scanner.notify_settings()
+                    scanner.set_notify(False, current["notifyDucats"], current["notifyRatio"])
+            self._send_json(self._controls())
             return
         if path == "/api/flip/settings":
             self._send_json(
@@ -314,6 +474,33 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/flip/watch":
             flip.watch(int(payload.get("minProfit") or 0))
             self._send_json(flip.snapshot())
+            return
+        if path == "/api/flip/check":
+            known = payload.get("profit")
+            known_profit = (
+                int(known)
+                if isinstance(known, (int, float)) and not isinstance(known, bool)
+                else None
+            )
+            self._send_json(
+                flip.check(
+                    str(payload.get("slug") or ""),
+                    str(payload.get("id") or ""),
+                    known_profit,
+                    str(payload.get("sellId") or ""),
+                )
+            )
+            return
+        if path == "/api/flip/hide":
+            if payload.get("reset"):
+                flip.unhide_all()
+            else:
+                flip.hide(str(payload.get("id") or ""))
+            self._send_json({"ok": True})
+            return
+        if path == "/api/flip/hold":
+            flip.hold(bool(payload.get("on")))
+            self._send_json({"ok": True})
             return
         if path == "/api/orders":
             slug = payload.get("slug")
@@ -342,18 +529,29 @@ class Handler(BaseHTTPRequestHandler):
             return
         session_id = sessions.user(token, name, remember)
         trade.set_token(token)
+        trade.warmup()
+        rivens.set_token(token)
         self._send_json(
             sessions.public(sessions.get(session_id)),
             session_id=session_id,
             remember=remember,
         )
 
+    def _controls(self) -> dict:
+        """Мастер-панель: жизненный цикл и уведомления модулей."""
+        return {
+            "trade": {"enabled": trade.autofollow(), "notify": trade.notify_enabled(), "floor": trade.price_floor()},
+            "flip": flip.settings(),
+            "vosfor": {"mode": vosfor.mode()},
+            "orders": {"enabled": scanner.status()["enabled"], **scanner.notify_settings()},
+        }
+
     def _profile(self, session: dict) -> dict:
         public = sessions.public(session)
         if public["kind"] != "user" or not session.get("token"):
             return public
         try:
-            me = client.me(session["token"])
+            me = self._me_cached(session["token"])
         except MarketError as exc:
             public["error"] = str(exc)
             return public
@@ -363,9 +561,27 @@ class Handler(BaseHTTPRequestHandler):
         else:
             avatar = avatar if isinstance(avatar, str) else ""
         public["name"] = me.get("ingameName") or public["name"]
-        public["status"] = self._presence(me)
+        pending_status = trade.pending_status()
+        public["pending"] = bool(pending_status)
+        if pending_status:
+            public["status"] = pending_status
+        else:
+            public["status"] = self._presence(me)
+            trade.note_status(public["status"])
         public["avatar"] = avatar
         return public
+
+    def _me_cached(self, token: str) -> dict:
+        """Профиль с маркета: короткий кэш, чтобы страницы не дёргали маркет на каждый переход."""
+        now = time.monotonic()
+        with profile_lock:
+            hit = profile_cache.get(token)
+            if hit and now - hit[0] < PROFILE_TTL:
+                return dict(hit[1])
+        me = client.me(token)
+        with profile_lock:
+            profile_cache[token] = (now, dict(me))
+        return me
 
     def _presence(self, me: dict) -> str:
         status = me.get("status")
@@ -389,13 +605,48 @@ class Handler(BaseHTTPRequestHandler):
         if status not in {"online", "ingame", "invisible"}:
             self._send_json({"error": "Неизвестный статус"}, status=400)
             return
+        current = trade.known_status()
+        if not current:
+            try:
+                current = self._presence(client.me(session["token"]))
+            except MarketError:
+                current = "offline"
+            trade.note_status(current)
+        # Процедура выхода уже идёт: просто меняем её цель, повторного
+        # скрытия и сброса переоценки не будет. «В сети» и «в игре» для нас
+        # равнозначны, невидимость во время ожидания — тоже просто ретаргет.
+        if trade.online_pending():
+            trade.start_online(session["token"], status)
+            profile = self._profile(session)
+            profile["status"] = status
+            profile["pending"] = True
+            self._send_json(profile)
+            return
+        # Процедура скрытия и переоценки нужна только при выходе из офлайна
+        # или невидимости. Между «в сети» и «в игре» просто меняем статус.
+        going_online = current not in ("online", "ingame") and status in ("online", "ingame") and trade.autofollow()
+        if going_online:
+            trade.note_status("offline")
+            # Скрытие ордеров перед выходом идёт в фоне: отвечаем сразу,
+            # статус на маркете выставится после сокрытия.
+            trade.start_online(session["token"], status)
+            profile = self._profile(session)
+            profile["status"] = status
+            profile["pending"] = True
+            self._send_json(profile)
+            return
         try:
             client.set_status(session["token"], status)
         except MarketError as exc:
             self._send_json({"error": str(exc)}, status=502)
             return
+        if status in ("invisible", "offline"):
+            trade.cancel_reprice()
+        trade.set_intent(status)
+        trade.note_status(status)
         profile = self._profile(session)
         profile["status"] = status
+        trade.note_status(status)
         self._send_json(profile)
 
     def _session(self) -> dict | None:
@@ -406,6 +657,8 @@ class Handler(BaseHTTPRequestHandler):
         if not session or session.get("kind") != "user" or not session.get("token"):
             return None
         trade.set_token(session["token"])
+        trade.warmup()
+        rivens.set_token(session["token"])
         return session
 
     def _cookie(self, name: str) -> str | None:
@@ -427,9 +680,14 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def _redirect(self, location: str) -> None:
+    def _redirect(self, location: str, session_id: str | None = None) -> None:
         self.send_response(302)
         self.send_header("Location", location)
+        if session_id:
+            self.send_header(
+                "Set-Cookie",
+                f"nm_session={session_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
+            )
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -442,9 +700,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if content_type.startswith("text/html"):
+            self.send_header("Cache-Control", "no-store")
+        else:
+            # Статика (js/css/картинки): кэшируем сутки — не перекачиваем при каждой навигации.
+            self.send_header("Cache-Control", "public, max-age=86400")
         self.end_headers()
-        self.wfile.write(body)
+        self._write(body)
+
+    def _write(self, body: bytes) -> None:
+        """Браузер может оборвать соединение (уход со страницы) — не считаем это ошибкой."""
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            return
 
     def _send_json(
         self,
@@ -467,13 +736,13 @@ class Handler(BaseHTTPRequestHandler):
                 cookie += "; Max-Age=2592000"
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
-        self.wfile.write(body)
+        self._write(body)
 
 
 def store_root():
-    from pathlib import Path
+    from paths import resource_root
 
-    return Path(__file__).resolve().parent
+    return resource_root()
 
 
 def _repeat_orders() -> None:
@@ -483,32 +752,78 @@ def _repeat_orders() -> None:
 
 
 def _keep_fresh() -> None:
+    set_lane("board")
     while True:
         threading.Event().wait(120)
         refresh_board()
 
 
-def main() -> None:
-    url = f"http://{HOST}:{PORT}"
-    print(f"Сервер: {url}", flush=True)
-    print("Обновляю таблицу дукатов…", flush=True)
+def _drop_warmup_focus() -> None:
+    """Прогрев окончен — снимаем эксклюзивный фокус, не дожидаясь таймаута.
+
+    Нужен, когда браузер пропустил экран прогрева и /api/warmup не опрашивается.
+    """
+    for _ in range(600):
+        threading.Event().wait(1.0)
+        try:
+            if trade.progress()["done"] and rivens.progress()["done"]:
+                SCHEDULER.clear_focus()
+                return
+        except Exception:
+            return
+    SCHEDULER.clear_focus()
+
+
+def _resume_session() -> None:
+    """Запомненный вход: начать прогрев до открытия браузера."""
+    for row in store.remembered_sessions():
+        token = row.get("token")
+        if token:
+            print(f"Восстановлен вход: {row.get('name') or 'пользователь'}, прогреваю данные…", flush=True)
+            trade.set_token(token)
+            trade.warmup()
+            rivens.set_token(token)
+            # Прогрев получает бюджет вне очереди сразу, до первого опроса браузером.
+            SCHEDULER.focus({"trade", "rivens"})
+            threading.Thread(target=_drop_warmup_focus, daemon=True).start()
+            return
+
+
+def _initial_refresh() -> None:
+    print("Обновляю таблицу дукатов в фоне…", flush=True)
     payload = refresh_board()
     if payload.get("error"):
         print(f"Данные не обновились: {payload['error']}", flush=True)
     else:
-        print(f"Готово, строк: {len(payload.get('rows', []))}", flush=True)
-    print("Закройте это окно или нажмите Ctrl+C, чтобы остановить.", flush=True)
+        print(f"Дуканатор готов, строк: {len(payload.get('rows', []))}", flush=True)
+
+
+def start_server(open_browser: bool = True):
+    url = f"http://{HOST}:{PORT}"
+    print(f"Сервер: {url}", flush=True)
+    try:
+        server = QuietServer((HOST, PORT), Handler)
+    except OSError as exc:
+        print(f"Порт {PORT} занят, сервер не запущен: {exc}", flush=True)
+        return None
+    if open_browser:
+        opener = threading.Timer(0.4, lambda: webbrowser.open(url))
+        opener.daemon = True
+        opener.start()
+    _resume_session()
+    threading.Thread(target=_initial_refresh, daemon=True).start()
     threading.Thread(target=_keep_fresh, daemon=True).start()
     scanner.enqueue(store.part_slugs())
     threading.Thread(target=_repeat_orders, daemon=True).start()
-    try:
-        server = ThreadingHTTPServer((HOST, PORT), Handler)
-    except OSError as exc:
-        print(f"Порт {PORT} занят, сервер не запущен: {exc}", flush=True)
+    return server
+
+
+def main(open_browser: bool = True) -> None:
+    server = start_server(open_browser)
+    if server is None:
         return
-    opener = threading.Timer(0.4, lambda: webbrowser.open(url))
-    opener.daemon = True
-    opener.start()
+    if open_browser:
+        print("Закройте это окно или нажмите Ctrl+C, чтобы остановить.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

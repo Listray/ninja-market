@@ -1,0 +1,121 @@
+"""Симуляция HostScheduler без сети: приоритет интерактива, веса фона, потолок in-flight."""
+import threading
+import time
+
+from market import HostScheduler
+
+results = []
+lock = threading.Lock()
+
+
+def worker(sch, lane, n, delay=0.0):
+    for _ in range(n):
+        sch.acquire(lane)
+        try:
+            with lock:
+                results.append((time.monotonic(), lane))
+            time.sleep(delay)  # имитация «полёта» запроса
+        finally:
+            sch.release()
+
+
+# 1. Строгий приоритет: фон уже летит и стоит в очереди, интерактив обгоняет всех
+sch = HostScheduler(rate_per_sec=100.0, burst=50, max_in_flight=4, weights={"orders": 4})
+results = []
+lock = threading.Lock()
+ths = [threading.Thread(target=worker, args=(sch, "orders", 4, 0.3)) for _ in range(3)]
+for t in ths:
+    t.start()
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline:
+    if sch.stats()["inFlight"] == 3:
+        break
+    time.sleep(0.01)
+th_ui = [threading.Thread(target=worker, args=(sch, "interactive", 1, 0.3)) for _ in range(3)]
+for t in th_ui:
+    t.start()
+for t in ths:
+    t.join()
+for t in th_ui:
+    t.join()
+order = [lane for _, lane in results]
+idx = order.index("interactive")
+assert order[idx:idx + 3] == ["interactive"] * 3, order
+print("1. приоритет интерактива: ок", order)
+
+# 2. Взвешенность при постоянной конкуренции: 6 потоков на полосу,
+# спрос (~3000/с на полосу) сильно выше бюджета (200/с) -> обе в постоянной очереди
+results = []
+sch = HostScheduler(rate_per_sec=200.0, burst=50, max_in_flight=8, weights={"orders": 3, "vosfor": 1})
+stop = time.monotonic() + 0.7
+
+def timed_worker(lane):
+    while time.monotonic() < stop:
+        sch.acquire(lane)
+        try:
+            with lock:
+                results.append((time.monotonic(), lane))
+            time.sleep(0.002)
+        finally:
+            sch.release()
+
+ths = [threading.Thread(target=timed_worker, args=(lane,)) for lane in ("orders",) * 6 + ("vosfor",) * 6]
+for t in ths: t.start()
+for t in ths: t.join()
+count = {"orders": 0, "vosfor": 0}
+for _, lane in results:
+    count[lane] += 1
+ratio = count["orders"] / max(1, count["vosfor"])
+assert 2.2 < ratio < 3.8, (count, ratio)
+print(f"2. веса 3:1 -> факт {count['orders']}:{count['vosfor']} = {ratio:.2f}: ок")
+
+# 3. Потолок in-flight: max 2, запросы по 50 мс -> параллельно не более 2
+sch = HostScheduler(rate_per_sec=1000.0, burst=50, max_in_flight=2, weights={"orders": 1})
+in_flight = 0
+peak = 0
+lock = threading.Lock()
+
+def tracked():
+    global in_flight, peak
+    for _ in range(20):
+        sch.acquire("orders")
+        try:
+            with lock:
+                in_flight += 1
+                peak = max(peak, in_flight)
+            time.sleep(0.05)
+        finally:
+            with lock:
+                in_flight -= 1
+            sch.release()
+
+ths = [threading.Thread(target=tracked) for _ in range(6)]
+for t in ths: t.start()
+for t in ths: t.join()
+assert peak <= 2, peak
+print(f"3. потолок in-flight: пик {peak} <= 2: ок")
+
+# 4. Штраф за 429: бюджет падает, интервалы выдачи растут
+def measure(penalizes, samples=3):
+    waits = []
+    for _ in range(samples):
+        sch = HostScheduler(rate_per_sec=10.0, burst=1, max_in_flight=4, weights={"orders": 1})
+        sch.acquire("orders")
+        sch.release()
+        for _ in range(penalizes):
+            sch.penalize()
+        t0 = time.monotonic()
+        sch.acquire("orders")
+        sch.release()
+        waits.append(time.monotonic() - t0)
+    return sum(waits) / len(waits)
+
+base = measure(0)
+one = measure(1)
+two = measure(2)
+assert 0.7 * 0.1 < base < 0.35, base
+assert one > base * 1.2, (base, one)
+assert two > one * 1.15, (one, two)
+print(f"4. штраф 429: база {base:.3f} c, после 1x {one:.3f} c, после 2x {two:.3f} c: ок")
+
+print("все проверки планировщика прошли")

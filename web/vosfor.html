@@ -16,10 +16,11 @@
           <button type="button" class="help-mark" aria-label="Как ищется восфор" aria-describedby="vosfor-help">?</button>
           <span class="help-tip" id="vosfor-help" role="tooltip">
             <p><strong>Восфор</strong>Каждый мистификатор даёт одинаково. Ранг переводим в мистики нулевого ранга: 1 — это 3, 2 — 6, 3 — 10, 4 — 15, 5 — 21. Нулевой ранг считается за один.</p>
-            <p><strong>Таблица</strong>Десять онлайн-продаж, где таких мистиков на одну платину больше всего. Цена в ордере — за одну штуку.</p>
-            <p><strong>Шесть максимальных</strong>Остаются ордера из шести и больше мистиков 5 ранга.</p>
-            <p><strong>Следующий просмотр</strong>Десятка лучших запоминается. Новый проход и перезапуск начинают с этих мистиков, остальные идут следом.</p>
-            <p class="help-note">Пока этот экран открыт, продажи просматриваются заново.</p>
+            <p><strong>Карточки</strong>Онлайн-продажи, где таких мистиков на одну платину больше всего. Одна карточка — один ордер: столько штук у одного продавца за одну цену. Первые двенадцать видны сразу, дальше — кнопка «Ещё».</p>
+            <p><strong>Мистиков/пл.</strong>Мистики нулевого ранга за одну платину. Чем больше, тем дешевле обходится восфор.</p>
+            <p><strong>Только паки</strong>Остаются ордера из шести и больше мистиков 5 ранга.</p>
+            <p><strong>Скрыть</strong>Ордер, по которому нажали «скрыть», пропадает до конца сессии, но не дольше часа. Внизу списка можно вернуть скрытые.</p>
+            <p><strong>Обновлено</strong>Пометка на карточке показывает, когда предмет просматривался последний раз. Пока экран открыт, продажи просматриваются заново.</p>
           </span>
         </span>
       </h1>
@@ -27,28 +28,22 @@
   </header>
   <section class="panel">
     <div class="controls">
-      <button type="button" id="packs" class="switch" aria-pressed="false">
-        <span class="switch-label">Шесть максимальных</span>
-        <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-      </button>
       <p id="status" class="status">Загрузка…</p>
+    </div>
+    <div class="scanbar" id="scanbar" hidden>
+      <div class="scanbar-fill" id="scanbar-fill"></div>
     </div>
     <p id="error" class="error" hidden></p>
   </section>
-  <div class="table-wrap fit">
-    <table>
-      <thead>
-        <tr>
-          <th>Название</th>
-          <th>Ранг</th>
-          <th>Штук</th>
-          <th>Цена</th>
-          <th>Мистиков/пл.</th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
+  <div class="vos-wrap">
+    <div id="grid" class="vos-grid"></div>
     <p id="empty" class="empty" hidden>Подходящих продаж нет.</p>
+    <div class="vos-more" id="more-row" hidden>
+      <button type="button" id="more" class="chip">Ещё</button>
+    </div>
+    <p id="hidden-bar" class="hidden-bar" hidden>
+      Скрыто: <span id="hidden-count">0</span> · <button type="button" id="hidden-reset" class="text-button">показать</button>
+    </p>
   </div>
   <script src="/shell.js"></script>
   <script src="/vosfor.js"></script>

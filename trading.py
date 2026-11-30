@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import catalog
 from inbox import Inbox
-from market import MarketClient, MarketError
+from market import MarketClient, MarketError, SCHEDULER, set_lane
 from orders import OrderScanner
 from session import Sessions
 from store import Store
@@ -27,6 +29,7 @@ def advise(
     floor: int,
     strategy: str,
     stable: float | None = None,
+    recent_wa: float | None = None,
 ) -> dict:
     prices = sorted(item for item in competitor_prices if item > 0)
     result = {
@@ -44,7 +47,9 @@ def advise(
         result["target"] = target
         result["status"] = "цена уже такая" if target == price else f"до обвала {target}"
         return result
-    if long_wa and cheapest is not None and cheapest * 2 < long_wa:
+    # Замер при аномально низкой онлайн-цене — только для скоростных стратегий.
+    # Сбалансированная обвалы разбирает сама: ставит уровень до обвала.
+    if strategy in ("fast", "lightning") and long_wa and cheapest is not None and cheapest * 2 < long_wa:
         result["frozen"] = True
         result["status"] = "замер: онлайн-цена ниже половины 90 дней"
         return result
@@ -63,8 +68,24 @@ def advise(
             return result
         target = max(floor, prices[2])
     elif strategy == "balanced":
+        base = recent_wa if recent_wa is not None else long_wa
         if daily_wa is None:
-            result["status"] = "нет суточной цены"
+            # Сделок за сутки нет: открываем по статистике, а не ждём вечно.
+            if base is None:
+                result["status"] = "нет суточной цены"
+                return result
+            target = max(floor, int(base + 0.5))
+            result["target"] = target
+            result["status"] = "цена уже такая" if target == price else f"по статистике {target}"
+            return result
+        # Свежий обвал, которого ещё нет в закрытых дневных свечах: суточная
+        # цена упала на пятую часть ниже недельной (или 90-дневной) базы.
+        # Ставим уровень до обвала — как сделал бы детектор по свечам,
+        # дождавшись закрытия дня.
+        if base is not None and daily_wa < base * 0.80:
+            target = max(floor, int(base + 0.5))
+            result["target"] = target
+            result["status"] = "цена уже такая" if target == price else f"до обвала {target} (по статистике)"
             return result
         target = max(floor, int(daily_wa + 0.5))
     else:
@@ -74,16 +95,45 @@ def advise(
     return result
 
 
+def release_action(result: dict) -> str:
+    """show — открыть как есть, set — открыть по целевой цене, wait — оставить скрытым."""
+    if result.get("frozen"):
+        return "wait"
+    if isinstance(result.get("target"), int):
+        return "set"
+    if result.get("hold"):
+        return "show"
+    return "wait"
+
+
+def _points(rows: list[dict], subtype: str | None, rank: int | None) -> list[tuple[int, float]]:
+    """Дневные точки (объём, цена) по нужному подтипу и рангу."""
+    points: list[tuple[int, float]] = []
+    for row in rows:
+        if (row.get("subtype") or None) != subtype or not _same_rank(row.get("mod_rank"), rank):
+            continue
+        volume = _whole(row.get("volume")) or 0
+        price = row.get("median")
+        if not isinstance(price, (int, float)):
+            price = row.get("wa_price")
+        if volume <= 0 or not isinstance(price, (int, float)):
+            continue
+        points.append((volume, float(price)))
+    return points
+
+
 def statistics_of(
     payload: dict,
     subtype: str | None,
     rank: int | None = None,
-) -> tuple[float | None, float | None, int, float | None]:
+) -> tuple[float | None, float | None, int, float | None, float | None]:
     closed = payload.get("statistics_closed") or {}
     rows = closed.get("90days") or []
     daily_wa, day_volume = _weighted(closed.get("48hours") or [], subtype, rank, hours=24)
     long_wa, _ = _weighted(rows, subtype, rank, hours=None)
-    return daily_wa, long_wa, day_volume, stable_before_crash(rows, subtype, rank)
+    points = _points(rows, subtype, rank)
+    recent_wa = _wavg(points[-7:]) if points else None
+    return daily_wa, long_wa, day_volume, stable_before_crash(rows, subtype, rank), recent_wa
 
 
 def competitor_prices(orders: list[dict], mine: dict, user_id: str) -> list[int]:
@@ -157,17 +207,7 @@ def _sockets(order: dict) -> tuple[int, int] | None:
 
 def stable_before_crash(rows: list[dict], subtype: str | None, rank: int | None) -> float | None:
     """Уровень до последнего обвала: падение от пятой части, которое держится следующую неделю."""
-    points: list[tuple[int, float]] = []
-    for row in rows:
-        if (row.get("subtype") or None) != subtype or not _same_rank(row.get("mod_rank"), rank):
-            continue
-        volume = _whole(row.get("volume")) or 0
-        price = row.get("median")
-        if not isinstance(price, (int, float)):
-            price = row.get("wa_price")
-        if volume <= 0 or not isinstance(price, (int, float)):
-            continue
-        points.append((volume, float(price)))
+    points = _points(rows, subtype, rank)
     crashes: list[int] = []
     index = 0
     while index < len(points):
@@ -236,6 +276,11 @@ def _whole(value: object) -> int | None:
     return int(value)
 
 
+def _fmt(value: float | None) -> str:
+    """Число для логов: без дробной части, прочерк вместо None."""
+    return "—" if value is None else f"{value:.0f}"
+
+
 def _count(value: object, minimum: int) -> int | None:
     if isinstance(value, str):
         text = value.strip()
@@ -251,6 +296,10 @@ def _count(value: object, minimum: int) -> int | None:
     if number < minimum:
         return None
     return number
+
+
+def _priced(order: dict, strategies: dict[str, str]) -> bool:
+    return order.get("type") == "sell" and strategies.get(str(order.get("id") or ""), "manual") != "manual"
 
 
 def _variant(order: dict) -> str:
@@ -285,9 +334,12 @@ class TradeBook:
         self._token = sessions.any_token()
         self._user_id: str | None = None
         self._enabled = store.meta_get("trade_enabled") == "1"
+        # Уведомления портфеля по умолчанию включены: так было до появления тумблера.
+        self._notify = store.meta_get("trade_notify") != "0"
         self._floor = max(1, int(store.meta_get("trade_floor") or "4"))
         self._mine: list[dict] = []
         self._names: dict[str, dict] = {}
+        self._catalog_by_id: dict[str, dict] | None = None
         self._results: dict[str, dict] = {}
         self._stats: dict[str, tuple[float, tuple]] = {}
         self._queue: list[str] = []
@@ -296,7 +348,24 @@ class TradeBook:
         self._pass_at = 0.0
         self._error: str | None = None
         self._frozen: set[str] = set()
+        self._status = ""
+        self._status_at = 0.0
+        self._held_next: dict[str, float] = {}
+        self._warm_done = 0
+        self._warm_total = 0
+        self._warm_base = 1
+        # Сколько ордеров ждали переоценки при последнем выходе в сеть.
+        self._reprice_total = 0
+        self._reprice_done = 0
+        self._reprice_started = 0.0
+        self._reprice_finished = False
+        # Фоновый выход в сеть: сначала скрываем ордера, потом ставим статус.
+        self._intent = ""
+        self._online_busy = False
+        self._online_job: tuple[str, str] | None = None
+        self._online_wake = threading.Event()
         threading.Thread(target=self._loop, name="trade", daemon=True).start()
+        threading.Thread(target=self._online_loop, name="trade-online", daemon=True).start()
 
     def set_token(self, token: str | None) -> None:
         with self._lock:
@@ -309,6 +378,188 @@ class TradeBook:
             self._queue = []
             self._error = None
         self._wake.set()
+
+    def cancel_reprice(self) -> None:
+        """Уход в невидимость/офлайн: переоценку отменяем, ордера остаются скрытыми."""
+        held = self._store.held_orders()
+        if not held:
+            with self._lock:
+                self._reprice_total = 0
+                self._reprice_done = 0
+            return
+        for order_id in list(held):
+            self._store.release_order(order_id)
+        with self._lock:
+            self._queue = []
+            self._checking = None
+            self._reprice_total = 0
+            self._reprice_done = 0
+            for order_id in held:
+                self._results.pop(order_id, None)
+        print(f"Портфель: переоценка отменена, снято с удержания {len(held)}", flush=True)
+        self._wake.set()
+
+    def known_status(self) -> str:
+        with self._lock:
+            return self._status
+
+    def note_status(self, status: str) -> None:
+        with self._lock:
+            changed = status != self._status
+            self._status = status
+            self._status_at = time.monotonic()
+        if changed:
+            self._wake.set()
+
+    def set_intent(self, status: str) -> None:
+        """Намерение пользователя: к какому статусу идём (в т.ч. в фоне)."""
+        with self._lock:
+            self._intent = status
+
+    def autofollow(self) -> bool:
+        with self._lock:
+            return self._enabled
+
+    def notify_enabled(self) -> bool:
+        with self._lock:
+            return self._notify
+
+    def price_floor(self) -> int:
+        with self._lock:
+            return self._floor
+
+    def online_pending(self) -> bool:
+        with self._lock:
+            return self._online_busy
+
+    def start_online(self, token: str, status: str) -> bool:
+        """Поставить фоновый выход в сеть. Повторный вызов меняет цель."""
+        with self._lock:
+            self._intent = status
+            self._online_busy = True
+            self._online_job = (token, status)
+        self._online_wake.set()
+        return True
+
+    def pending_status(self) -> str:
+        """Статус, к которому идём фоновым выходом в сеть (пусто — не идём)."""
+        with self._lock:
+            if self._online_busy and self._online_job:
+                return self._online_job[1]
+            return ""
+
+    def _online_loop(self) -> None:
+        while True:
+            self._online_wake.wait()
+            self._online_wake.clear()
+            while True:
+                with self._lock:
+                    job = self._online_job
+                    self._online_job = None
+                    if not job:
+                        self._online_busy = False
+                        break
+                token, status = job
+                error = ""
+                try:
+                    self.hold_for_online(token)
+                    with self._lock:
+                        still_wanted = self._intent == status
+                    if still_wanted:
+                        # Полоса interactive: поток без set_lane, запрос уходит вне очереди.
+                        self._client.set_status(token, status)
+                        self.note_status(status)
+                        print("Портфель: в сети", flush=True)
+                except MarketError as exc:
+                    error = str(exc)
+                if error:
+                    print(f"Портфель: выход в сеть не удался: {error}", flush=True)
+
+    def hold_for_online(self, token: str) -> int:
+        """Перед выходом из офлайна прячем видимые ордера. Цену потом подтвердим.
+
+        Сначала пробуем пакетно одним запросом (PATCH /v2/orders/group/all);
+        если маркет его не принял — скрываем по одному параллельно
+        (планировщик сам ограничивает частоту и потолок in-flight).
+        """
+        mine = self._client.my_orders(token)
+        strategies = self._store.trade_strategies()
+        with self._lock:
+            self._mine = mine
+        # Сироты: скрыты на маркете, но не на учёте — прошлая процедура была
+        # прервана (уход в офлайн посреди переоценки). Берём их в работу,
+        # иначе они останутся скрытыми навсегда.
+        orphans = [
+            order
+            for order in mine
+            if order.get("visible") is False and not self._store.hold_reason(order["id"])
+        ]
+        for order in orphans:
+            reason = "price" if _priced(order, strategies) else "presence"
+            self._note_concealed(order, reason)
+        if orphans:
+            print(f"Портфель: подобрано скрытых без учёта {len(orphans)}", flush=True)
+        visible = [order for order in mine if order.get("visible") is not False]
+        with self._lock:
+            held_before = len(self._store.held_orders())
+            if self._reprice_done > 0:
+                # Переоценка уже идёт (повторный выход в сеть посреди неё):
+                # прогресс не сбрасываем, только расширяем план.
+                self._reprice_total = max(self._reprice_total, self._reprice_done + held_before + len(visible))
+            else:
+                self._reprice_total = len(visible) + held_before
+                self._reprice_done = 0
+                self._reprice_started = time.monotonic()
+            self._reprice_finished = False
+        started = time.monotonic()
+        bulk = False
+        if visible:
+            try:
+                self._client.set_orders_visible(token, False)
+                bulk = True
+            except MarketError:
+                bulk = False
+        if bulk:
+            for order in visible:
+                order["visible"] = False
+                reason = "price" if _priced(order, strategies) else "presence"
+                self._note_concealed(order, reason)
+            print(f"Портфель: перед сетью скрыто {len(visible)} (пакетно)", flush=True)
+        else:
+            def hide(order: dict) -> None:
+                reason = "price" if _priced(order, strategies) else "presence"
+                self._conceal(token, order, reason)
+
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="hide") as pool:
+                list(pool.map(hide, visible))
+            if visible:
+                print(f"Портфель: перед сетью скрыто {len(visible)} (по одному)", flush=True)
+        print(f"Портфель: скрытие перед сетью заняло {time.monotonic() - started:.1f} с", flush=True)
+        self._wake.set()
+        return len(visible)
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Тумблер из мастер-панели: только вкл/выкл, мин. цену не трогаем."""
+        with self._lock:
+            self._enabled = enabled
+            self._error = None
+            if not enabled:
+                self._queue = []
+                self._checking = None
+        self._store.meta_set("trade_enabled", "1" if enabled else "0")
+        print("Портфель: ведение включено" if enabled else "Портфель: ведение выключено", flush=True)
+        self._wake.set()
+
+    def set_notify(self, notify: bool) -> None:
+        with self._lock:
+            self._notify = notify
+        self._store.meta_set("trade_notify", "1" if notify else "0")
+
+    def _notify_push(self, module: str, text: str, href: str) -> None:
+        with self._lock:
+            if not self._notify:
+                return
+        self._inbox.push(module, text, href)
 
     def update_settings(self, enabled: bool, floor: int) -> dict:
         floor = max(1, floor)
@@ -329,14 +580,145 @@ class TradeBook:
     def set_strategy(self, order_id: str, strategy: str) -> dict:
         if strategy not in STRATEGIES:
             strategy = "manual"
+        previous = self._store.trade_strategies().get(order_id, "manual")
         self._store.save_trade_strategy(order_id, strategy)
         with self._lock:
+            token = self._token
             if order_id in self._queue:
                 self._queue.remove(order_id)
             if strategy != "manual":
                 self._queue.insert(0, order_id)
+        if token:
+            try:
+                if strategy != "manual" and previous == "manual":
+                    self._conceal_id(token, order_id, "price")
+                elif strategy == "manual":
+                    self._restore_id(token, order_id)
+            except MarketError as exc:
+                with self._lock:
+                    self._error = str(exc)
         self._wake.set()
         return self.snapshot()
+
+    def item_options(self) -> dict:
+        try:
+            items = catalog.items(self._client)
+        except MarketError as exc:
+            return {"error": str(exc)}
+        options = []
+        for item in items:
+            tags = set(item.get("tags") or [])
+            if "riven_mod" in tags or "riven" in tags:
+                continue
+            item_id = str(item.get("id") or "")
+            slug = str(item.get("slug") or "")
+            if not item_id or not slug:
+                continue
+            i18n = item.get("i18n") if isinstance(item.get("i18n"), dict) else {}
+            russian = i18n.get("ru") if isinstance(i18n.get("ru"), dict) else {}
+            english = i18n.get("en") if isinstance(i18n.get("en"), dict) else {}
+            name_en = english.get("name") if isinstance(english.get("name"), str) else slug
+            name = russian.get("name") if isinstance(russian.get("name"), str) else name_en
+            max_rank = item.get("maxRank")
+            subtypes = item.get("subtypes")
+            options.append({
+                "id": item_id,
+                "slug": slug,
+                "name": name,
+                "nameEn": name_en,
+                "maxRank": max_rank if isinstance(max_rank, int) else None,
+                "subtypes": [value for value in subtypes if isinstance(value, str)] if isinstance(subtypes, list) else [],
+                "sculpture": "ayatan_sculpture" in tags,
+            })
+        options.sort(key=lambda item: (item["nameEn"].casefold(), item["name"].casefold()))
+        return {"items": options}
+
+    def create_order(self, payload: dict) -> dict:
+        with self._lock:
+            token = self._token
+            previous = [dict(item) for item in self._mine]
+        if not token:
+            return self._fail("Нужен вход")
+        try:
+            items = catalog.items(self._client)
+        except MarketError as exc:
+            return self._fail(str(exc))
+        item_id = payload.get("itemId")
+        item = next((row for row in items if row.get("id") == item_id), None) if isinstance(item_id, str) else None
+        if item is None or {"riven_mod", "riven"} & set(item.get("tags") or []):
+            return self._fail("Выберите предмет из каталога")
+        strategy = payload.get("strategy")
+        if strategy not in STRATEGIES:
+            return self._fail("Неизвестная стратегия")
+        price = 9999 if strategy != "manual" else _count(payload.get("price"), 1)
+        quantity = _count(payload.get("quantity"), 1)
+        per_trade = _count(payload.get("perTrade"), 1)
+        if price is None or quantity is None:
+            return self._fail("Цена и количество — целые числа от 1")
+        if per_trade is None or per_trade > quantity:
+            return self._fail("За одну сделку — целое число от 1 до общего количества")
+        body = {
+            "itemId": item_id,
+            "type": "sell",
+            "platinum": price,
+            "quantity": quantity,
+            "perTrade": per_trade,
+            "visible": strategy == "manual",
+        }
+        max_rank = item.get("maxRank")
+        if isinstance(max_rank, int):
+            rank = _count(payload.get("rank"), 0)
+            if rank is None or rank > max_rank:
+                return self._fail(f"Ранг — целое число от 0 до {max_rank}")
+            body["rank"] = rank
+        subtypes = item.get("subtypes")
+        if isinstance(subtypes, list) and subtypes:
+            subtype = payload.get("subtype")
+            if subtype not in subtypes:
+                return self._fail("Выберите вариант предмета")
+            body["subtype"] = subtype
+        if "ayatan_sculpture" in set(item.get("tags") or []):
+            cyan = _count(payload.get("cyanStars"), 0)
+            amber = _count(payload.get("amberStars"), 0)
+            if cyan is None or cyan > 3 or amber is None or amber > 2:
+                return self._fail("У скульптуры: циановых звёзд 0–3, янтарных 0–2")
+            body["cyanStars"] = cyan
+            body["amberStars"] = amber
+        new_id = ""
+        group_id = payload.get("groupId") or ""
+        groups = {group["id"] for group in self._store.trade_groups()}
+        if not isinstance(group_id, str) or group_id not in groups | {""}:
+            return self._fail("Выберите существующую группу")
+        try:
+            created = self._client.create_order(token, body)
+            data = created.get("data") if isinstance(created, dict) else None
+            if not isinstance(data, dict):
+                data = created if isinstance(created, dict) else {}
+            new_id = str(data.get("id") or "")
+            self._reload(token)
+            if not new_id:
+                known = {row["id"] for row in previous}
+                with self._lock:
+                    fresh = [row["id"] for row in self._mine if row["id"] not in known and row.get("itemId") == item_id]
+                new_id = fresh[0] if fresh else ""
+            if not new_id:
+                return self._fail("Маркет создал ордер, но его номер не пришёл")
+            self._store.save_trade_strategy(new_id, strategy)
+            self._store.move_trade_order(new_id, group_id)
+            if strategy != "manual":
+                self._store.hold_order(new_id, "price")
+            with self._lock:
+                self._error = None
+                if strategy != "manual" and new_id not in self._queue:
+                    self._queue.insert(0, new_id)
+        except MarketError as exc:
+            self._reload_quiet(token)
+            with self._lock:
+                self._error = str(exc)
+        snapshot = self.snapshot()
+        if new_id:
+            snapshot["createdId"] = new_id
+        return snapshot
 
     def create_group(self, name: str, parent_id: str) -> dict:
         created = self._store.create_trade_group(name, parent_id)
@@ -392,7 +774,6 @@ class TradeBook:
     def link_max(self, order_id: str) -> dict:
         with self._lock:
             token = self._token
-            floor = self._floor
             order = dict(self._find(order_id) or {})
             mine = [dict(item) for item in self._mine]
         if not token:
@@ -422,11 +803,6 @@ class TradeBook:
             return self._fail("У ордера нет цены или количества")
         strategy = self._store.trade_strategies().get(order_id, "manual")
         try:
-            if strategy != "manual":
-                price = self._opening_price(order, max_rank, strategy, floor)
-        except MarketError as exc:
-            return self._fail(str(exc))
-        try:
             created = self._client.create_order(
                 token,
                 {
@@ -434,7 +810,8 @@ class TradeBook:
                     "type": "sell",
                     "platinum": price,
                     "quantity": quantity,
-                    "visible": order.get("visible") is not False,
+                    "perTrade": max(1, _whole(order.get("perTrade")) or 1),
+                    "visible": strategy == "manual",
                     "rank": max_rank,
                 },
             )
@@ -460,6 +837,7 @@ class TradeBook:
             self._store.move_trade_order(new_id, self._store.trade_membership().get(order_id, ""))
             if strategy != "manual":
                 self._store.save_trade_strategy(new_id, strategy)
+                self._store.hold_order(new_id, "price")
             with self._lock:
                 self._error = None
                 if strategy != "manual" and new_id not in self._queue:
@@ -491,7 +869,14 @@ class TradeBook:
             chosen = str(strategy)
             if chosen not in STRATEGIES:
                 return self._fail("Неизвестная стратегия")
-        platinum = 9999 if chosen != "manual" else _count(price, 1)
+        previous = self._store.trade_strategies().get(order_id, "manual")
+        conceal = chosen != "manual" and (previous == "manual" or self._store.hold_reason(order_id) == "price")
+        if chosen == "manual":
+            platinum = _count(price, 1)
+            visible = True
+        else:
+            platinum = _whole(order.get("platinum")) or 1
+            visible = False if conceal else order.get("visible") is not False
         amount = _count(quantity, 1)
         if platinum is None or amount is None:
             return self._fail("Цена и количество — целые числа от 1")
@@ -518,7 +903,7 @@ class TradeBook:
         body = {
             "platinum": platinum,
             "quantity": amount,
-            "visible": order.get("visible") is not False,
+            "visible": visible,
         }
         if next_rank is not None:
             body["rank"] = next_rank
@@ -531,6 +916,10 @@ class TradeBook:
         try:
             self._client.update_order(token, order_id, body)
             self._store.save_trade_strategy(order_id, chosen)
+            if chosen == "manual":
+                self._store.release_order(order_id)
+            elif conceal:
+                self._store.hold_order(order_id, "price")
             self._reload(token)
             with self._lock:
                 if order_id in self._queue:
@@ -560,6 +949,7 @@ class TradeBook:
                 if "404" not in str(exc):
                     raise
             self._store.delete_trade_link(order_id)
+            self._store.release_order(order_id)
             self._reload(token)
             with self._lock:
                 self._error = None
@@ -585,6 +975,7 @@ class TradeBook:
                 if "404" not in str(exc):
                     raise
             self._store.delete_trade_link(high)
+            self._store.release_order(high)
             self._reload(token)
             with self._lock:
                 self._error = None
@@ -614,9 +1005,22 @@ class TradeBook:
                 ]
         with self._lock:
             known = {order["id"] for order in self._mine if order.get("type") == "sell"}
+            token = self._token
         chosen = [order_id for order_id in ids if order_id in known]
+        previous = self._store.trade_strategies()
         for order_id in chosen:
             self._store.save_trade_strategy(order_id, strategy)
+        if token:
+            try:
+                for order_id in chosen:
+                    was = previous.get(order_id, "manual")
+                    if strategy != "manual" and was == "manual":
+                        self._conceal_id(token, order_id, "price")
+                    elif strategy == "manual":
+                        self._restore_id(token, order_id)
+            except MarketError as exc:
+                with self._lock:
+                    self._error = str(exc)
         with self._lock:
             for order_id in chosen:
                 if order_id in self._queue:
@@ -626,10 +1030,39 @@ class TradeBook:
         self._wake.set()
         return self.snapshot()
 
+    def warmup(self) -> None:
+        """Поднять цикл после входа: загрузка пойдёт в фоне."""
+        self._wake.set()
+
     def watch(self) -> None:
         with self._lock:
             self._watch_until = time.monotonic() + 5
         self._wake.set()
+
+    def progress(self) -> dict:
+        with self._lock:
+            total = self._warm_total
+            done_count = self._warm_done
+            base = self._warm_base
+            loaded = bool(self._mine)
+            error = self._error or ""
+        complete = total > 0 and done_count >= total
+        if not loaded:
+            stage = "orders"
+        elif complete:
+            stage = "done"
+        else:
+            stage = "items"
+        return {
+            "done": complete or bool(error),
+            "loaded": loaded,
+            "stage": stage,
+            "total": total,
+            "doneCount": min(done_count, total) if total else 0,
+            "itemsTotal": max(0, total - base),
+            "itemsDone": max(0, min(done_count, total) - base),
+            "error": error,
+        }
 
     def snapshot(self) -> dict:
         strategies = self._store.trade_strategies()
@@ -640,17 +1073,25 @@ class TradeBook:
             peers[low] = high
             peers[high] = low
         valid = {group["id"] for group in groups}
+        held = self._store.held_orders()
         with self._lock:
             rows = []
             for order in self._mine:
                 card = self._names.get(order["itemId"], {})
                 result = self._results.get(order["id"], {})
                 group_id = membership.get(order["id"], "")
+                reason = held.get(order["id"], "")
+                status = result.get("status") or ""
+                if not status and reason == "price":
+                    status = "скрыт, ждёт цену"
+                elif not status and reason == "presence":
+                    status = "скрыт до выхода в сеть"
                 rows.append(
                     {
                         "id": order["id"],
                         "slug": card.get("slug") or "",
                         "name": card.get("name") or "Загрузка",
+                        "nameEn": card.get("nameEn") or "",
                         "thumb": card.get("thumb") or "",
                         "icon": card.get("icon") or "",
                         "mod": bool(card.get("mod")),
@@ -664,23 +1105,37 @@ class TradeBook:
                         "variant": _variant(order),
                         "strategy": strategies.get(order["id"], "manual"),
                         "groupId": group_id if group_id in valid else "",
+                        "held": reason,
                         "target": result.get("target"),
-                        "status": result.get("status") or "",
+                        "status": status,
                         "volume": result.get("volume") or "",
                         "frozen": bool(result.get("frozen")),
                     }
                 )
+            # Бар переоценки показываем только для живой процедуры этого сеанса
+            # (после выхода в сеть). Удержанные с прошлых запусков ордера видны
+            # по статусам строк, висящий «0/N» без движения только путает.
+            reprice_active = self._reprice_total > 0 or self._reprice_done > 0
+            held_left = sum(1 for why in held.values() if why in ("price", "presence"))
+            reprice_total = max(self._reprice_total, self._reprice_done) if reprice_active else 0
             return {
                 "enabled": self._enabled,
+                "notify": self._notify,
                 "floor": self._floor,
                 "checking": self._checking,
                 "queued": list(self._queue),
+                "reprice": {
+                    "total": reprice_total,
+                    "done": min(self._reprice_done, reprice_total),
+                    "left": held_left if reprice_active else 0,
+                },
                 "error": self._error,
                 "groups": groups,
                 "rows": rows,
             }
 
     def _loop(self) -> None:
+        set_lane("trade")
         while True:
             self._wake.wait(timeout=1.5)
             self._wake.clear()
@@ -689,12 +1144,33 @@ class TradeBook:
                 continue
             with self._lock:
                 token = self._token
-                active = self._enabled or time.monotonic() < self._watch_until
-                ready = bool(self._queue) or self._pass_at <= time.monotonic()
-            if not token or not active or not ready:
+                enabled = self._enabled
+                watching = time.monotonic() < self._watch_until
+                have = bool(self._mine)
+            if not token:
                 continue
+            if not have:
+                # Портфель ещё не загружен (вход/перезапуск) — тянем в фоне,
+                # не блокируя HTTP-запросы.
+                SCHEDULER.focus({"trade"}, seconds=5.0)
+                try:
+                    self._load(token, False)
+                except MarketError as exc:
+                    with self._lock:
+                        self._error = str(exc)
+                continue
+            held = self._store.held_orders()
+            # Фокус — только когда у портфеля есть работа прямо сейчас
+            # (есть укрытые ордера, которым пришло время). Иначе эксклюзив
+            # полосы trade во время 45-секундных ожиданий душит остальные модули.
+            # Горизонт короткий: цикл перезаряжает фокус каждые ~1.5 с.
+            if held and (self._due(held, "presence") or self._due(held, "price")):
+                SCHEDULER.focus({"trade"}, seconds=5.0)
+            if not enabled and not watching and not held:
+                continue
+            online = bool(self._ensure_status(token))
             try:
-                self._step(token)
+                self._step(token, enabled, watching, held, online)
             except MarketError as exc:
                 with self._lock:
                     self._error = str(exc)
@@ -704,22 +1180,56 @@ class TradeBook:
                     self._error = str(exc)
                     self._checking = None
 
-    def _step(self, token: str) -> None:
+    def _ensure_status(self, token: str) -> str:
+        """Пустая строка означает: цены не трогаем (офлайн или невидимость)."""
         with self._lock:
-            enabled = self._enabled
-            if not enabled:
-                self._queue = []
-                self._checking = None
-            need_list = not self._mine or (not self._queue and self._pass_at <= time.monotonic())
-        if need_list:
-            self._load(token, enabled)
+            if self._status and time.monotonic() - self._status_at < 30:
+                return "" if self._status in ("offline", "invisible") else self._status
+        try:
+            me = self._client.me(token)
+        except MarketError:
+            with self._lock:
+                return "" if self._status in ("", "offline", "invisible") else self._status
+        status = me.get("status") if isinstance(me.get("status"), str) else ""
+        if not status:
+            slug = me.get("slug")
+            if isinstance(slug, str) and slug:
+                try:
+                    got = self._client.user(slug).get("status")
+                    status = got if isinstance(got, str) else ""
+                except MarketError:
+                    status = ""
+        if not status:
+            with self._lock:
+                return "" if self._status in ("", "offline", "invisible") else self._status
+        self.note_status(status)
+        return "" if status in ("offline", "invisible") else status
+
+    def _step(self, token: str, enabled: bool, watching: bool, held: dict[str, str], online: bool) -> None:
+        with self._lock:
+            have = bool(self._mine)
+            refresh = (enabled or watching) and not held and not self._queue and self._pass_at <= time.monotonic()
+        if not have or refresh:
+            self._load(token, enabled and online)
+            return
+        if not online:
+            return
+        presence = self._due(held, "presence")
+        if presence:
+            self._release_presence(token, presence)
+            return
+        priced = self._due(held, "price")
+        if priced:
+            self._release_priced(token, priced)
             return
         if not enabled:
+            with self._lock:
+                self._queue = []
+                self._checking = None
             return
         with self._lock:
             order_id = self._queue.pop(0) if self._queue else None
             order = next((item for item in self._mine if item["id"] == order_id), None)
-            enabled = self._enabled
             floor = self._floor
             self._checking = order_id
         if order is None:
@@ -727,18 +1237,85 @@ class TradeBook:
                 self._checking = None
             return
         try:
-            if order.get("type") == "sell":
-                self._price(token, order, enabled, floor)
+            if order.get("type") == "sell" and self._store.hold_reason(order["id"]) != "price":
+                self._price(token, order, True, floor, reveal=False)
         finally:
             with self._lock:
                 self._checking = None
 
+    def _due(self, held: dict[str, str], reason: str) -> str:
+        now = time.monotonic()
+        for order_id, why in held.items():
+            if why == reason and self._held_next.get(order_id, 0) <= now:
+                return order_id
+        return ""
+
+    def _reprice_tick(self, label: str, started: float) -> None:
+        """Учёт попытки переоценки + лог длительности + итог по завершении."""
+        took = time.monotonic() - started
+        left = len(self._store.held_orders())
+        with self._lock:
+            self._reprice_done += 1
+            done = self._reprice_done
+            total = max(self._reprice_total, done)
+            since = self._reprice_started
+            finish = total > 0 and done >= total and not left and not self._reprice_finished
+            if finish:
+                self._reprice_finished = True
+        print(f"Портфель: переоценка {min(done, total)}/{total}: {label} — {took:.1f} с", flush=True)
+        if finish:
+            print(f"Портфель: переоценка завершена за {time.monotonic() - since:.1f} с", flush=True)
+
+    def _release_presence(self, token: str, order_id: str) -> None:
+        started = time.monotonic()
+        order = self._copy(token, order_id)
+        if order is None:
+            self._store.release_order(order_id)
+            self._wake.set()
+            return
+        self._show(token, order, None)
+        self._reprice_tick(self._label(order), started)
+        print(f"Портфель: открыли {self._label(order)}", flush=True)
+        self._wake.set()
+
+    def _release_priced(self, token: str, order_id: str) -> None:
+        started = time.monotonic()
+        with self._lock:
+            order = dict(self._find(order_id) or {})
+            floor = self._floor
+            if order_id in self._queue:
+                self._queue.remove(order_id)
+            self._checking = order_id
+        if not order or order.get("type") != "sell":
+            self._store.release_order(order_id)
+            self._reprice_tick(order_id, started)
+            with self._lock:
+                self._checking = None
+            self._wake.set()
+            return
+        try:
+            self._price(token, order, True, floor, reveal=True)
+        finally:
+            self._reprice_tick(self._label(order), started)
+            with self._lock:
+                self._checking = None
+
     def _load(self, token: str, price: bool) -> None:
-        if self._user_id is None:
+        need_me = self._user_id is None
+        with self._lock:
+            # Ранний total: бар показывает движение с первых секунд, а не 0/0.
+            base = 2 if need_me else 1
+            self._warm_base = base
+            self._warm_total = base
+            self._warm_done = 0
+        if need_me:
             self._user_id = str(self._client.me(token)["id"])
         mine = self._client.my_orders(token)
         strategies = self._store.trade_strategies()
+        item_ids = {str(order["itemId"]) for order in mine if order.get("itemId")}
         with self._lock:
+            self._warm_total = len(item_ids) + base
+            self._warm_done = base
             self._mine = mine
             self._error = None
             known = {order["id"] for order in mine}
@@ -754,24 +1331,70 @@ class TradeBook:
                 self._queue = []
             self._results = {key: value for key, value in self._results.items() if key in known}
             self._pass_at = time.monotonic() + PASS_SECONDS
+        self._store.release_unknown(known)
         self._prune_links(known)
         print(f"Портфель: своих ордеров {len(mine)}", flush=True)
-        for item_id in {order.get("itemId") for order in mine if order.get("itemId")}:
-            self._card(str(item_id))
+        first_error = ""
+        for item_id in sorted(item_ids):
+            try:
+                self._card(item_id)
+            except MarketError as exc:
+                if not first_error:
+                    first_error = str(exc)
+            finally:
+                with self._lock:
+                    self._warm_done += 1
+        if first_error:
+            raise MarketError(first_error)
 
-    def _price(self, token: str, order: dict, enabled: bool, floor: int) -> None:
+    def _price(self, token: str, order: dict, enabled: bool, floor: int, reveal: bool) -> None:
         slug, name, _thumb = self._describe(order["itemId"])
         book = self._client.orders(slug)
         user_id = self._user_id or ""
         prices = competitor_prices(book, order, user_id)
         subtype = order.get("subtype") or None
         rank = order.get("rank") if isinstance(order.get("rank"), int) else None
-        daily_wa, long_wa, day_volume, stable = self._cached_stats(slug, subtype, rank)
+        daily_wa, long_wa, day_volume, stable, recent_wa = self._cached_stats(slug, subtype, rank)
         strategy = self._store.trade_strategies().get(order["id"], "manual")
         current = _whole(order.get("platinum")) or 0
-        result = advise(current, prices, daily_wa, long_wa, day_volume, floor, strategy, stable)
+        result = advise(current, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa)
         target = result["target"]
-        if (
+        print(
+            f"Портфель: {name}: {current} п., цель {target}, "
+            f"сутки {_fmt(daily_wa)}, неделя {_fmt(recent_wa)}, 90д {_fmt(long_wa)}, до-обвал {_fmt(stable)}",
+            flush=True,
+        )
+        if reveal or self._store.hold_reason(order["id"]) == "price":
+            action = release_action(result)
+            if action == "wait":
+                with self._lock:
+                    self._held_next[order["id"]] = time.monotonic() + 45
+                if result["frozen"]:
+                    result["status"] = "скрыт: замер"
+                elif "скрыт" not in result["status"]:
+                    result["status"] = f"{result['status']}, скрыт"
+            elif action == "set" and isinstance(target, int):
+                changed = target != current
+                self._show(token, order, target if changed else None)
+                if changed:
+                    result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa)
+                    result["status"] = f"открыли за {target}"
+                    self._notify_push("Портфель", f"{name}: {current} → {target} п.", "/trade")
+                    print(f"Портфель: {name} {current} → {target}", flush=True)
+                else:
+                    result["status"] = f"открыли за {target}"
+                    print(f"Портфель: открыли {name} за {target}", flush=True)
+                with self._lock:
+                    self._held_next.pop(order["id"], None)
+                self._wake.set()
+            else:
+                self._show(token, order, None)
+                result["status"] = "открыли"
+                print(f"Портфель: открыли {name}", flush=True)
+                with self._lock:
+                    self._held_next.pop(order["id"], None)
+                self._wake.set()
+        elif (
             enabled
             and strategy != "manual"
             and not result["frozen"]
@@ -782,9 +1405,10 @@ class TradeBook:
         ):
             self._client.update_price(token, order["id"], target)
             order["platinum"] = target
-            result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable)
+            self._remember(order)
+            result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa)
             result["status"] = f"обновили до {target}"
-            self._inbox.push("Портфель", f"{name}: {current} → {target} п.", "/trade")
+            self._notify_push("Портфель", f"{name}: {current} → {target} п.", "/trade")
             print(f"Портфель: {name} {current} → {target}", flush=True)
         if result["frozen"] and order["id"] not in self._frozen:
             self._frozen.add(order["id"])
@@ -792,7 +1416,7 @@ class TradeBook:
             variant = _variant(order)
             if variant:
                 label = f"{name}, {variant}"
-            self._inbox.push(
+            self._notify_push(
                 "Портфель",
                 f"{label}: онлайн-цена ниже половины за 90 дней, ордер не трогаем",
                 "/trade",
@@ -802,28 +1426,74 @@ class TradeBook:
         with self._lock:
             self._results[order["id"]] = result
 
-    def _opening_price(self, order: dict, rank: int, strategy: str, floor: int) -> int:
-        """Цена нового максимального ранга до публикации, чтобы не светить цену нулевого."""
-        slug, _, _ = self._describe(str(order.get("itemId") or ""))
-        probe = dict(order)
-        probe["id"] = ""
-        probe["rank"] = rank
-        book = self._client.orders(slug)
+    def _conceal(self, token: str, order: dict, reason: str) -> None:
+        if order.get("visible") is not False:
+            self._client.update_order(token, order["id"], {"visible": False})
+        order["visible"] = False
+        self._note_concealed(order, reason)
+
+    def _note_concealed(self, order: dict, reason: str) -> None:
+        self._store.hold_order(order["id"], reason)
+        self._remember(order)
         with self._lock:
-            user_id = self._user_id or ""
-        prices = sorted(item for item in competitor_prices(book, probe, user_id) if item > 0)
-        subtype = order.get("subtype") or None
-        daily_wa, long_wa, _, stable = self._cached_stats(slug, subtype, rank)
-        result = advise(10**9, prices, daily_wa, long_wa, 0, floor, strategy, stable)
-        target = result.get("target")
-        if isinstance(target, int) and target >= 1 and not result.get("frozen"):
-            return target
-        if result.get("frozen") and long_wa:
-            return max(floor, int(long_wa + 0.5))
-        if prices:
-            index = min(2, len(prices) - 1) if strategy == "fast" else len(prices) - 1
-            return max(floor, prices[index])
-        return 9999
+            self._held_next.pop(order["id"], None)
+            self._results[order["id"]] = {
+                "volume": "",
+                "frozen": False,
+                "hold": False,
+                "target": None,
+                "status": "скрыт, ждёт цену" if reason == "price" else "скрыт до выхода в сеть",
+            }
+
+    def _conceal_id(self, token: str, order_id: str, reason: str) -> None:
+        order = self._copy(token, order_id)
+        if order is None:
+            self._store.hold_order(order_id, reason)
+            return
+        self._conceal(token, order, reason)
+
+    def _restore_id(self, token: str, order_id: str) -> None:
+        if not self._store.hold_reason(order_id):
+            return
+        order = self._copy(token, order_id)
+        if order is None:
+            self._store.release_order(order_id)
+            return
+        self._show(token, order, None)
+
+    def _show(self, token: str, order: dict, platinum: int | None) -> None:
+        body: dict = {"visible": True}
+        if platinum is not None:
+            body["platinum"] = platinum
+            order["platinum"] = platinum
+        self._client.update_order(token, order["id"], body)
+        order["visible"] = True
+        self._store.release_order(order["id"])
+        self._remember(order)
+
+    def _remember(self, order: dict) -> None:
+        with self._lock:
+            current = self._find(order["id"])
+            if current is None:
+                return
+            current["visible"] = order.get("visible") is not False
+            if order.get("platinum") is not None:
+                current["platinum"] = order["platinum"]
+
+    def _copy(self, token: str, order_id: str) -> dict | None:
+        with self._lock:
+            found = self._find(order_id)
+            if found:
+                return dict(found)
+        mine = self._client.my_orders(token)
+        with self._lock:
+            self._mine = mine
+        found = next((item for item in mine if item.get("id") == order_id), None)
+        return dict(found) if found else None
+
+    def _label(self, order: dict) -> str:
+        card = self._names.get(str(order.get("itemId") or ""), {})
+        return card.get("name") or str(order.get("id") or "")
 
     def _describe(self, item_id: str) -> tuple[str, str, str]:
         card = self._card(item_id)
@@ -834,7 +1504,10 @@ class TradeBook:
             cached = self._names.get(item_id)
         if cached:
             return cached
-        raw = self._client.item(item_id)
+        # Карточка предмета: из общего каталога (один запрос на всех,
+        # дисковый кэш сутками) — поштучный запрос только если предмета
+        # нет в кэше каталога.
+        raw = self._catalog_item(item_id) or self._client.item(item_id)
         i18n = raw.get("i18n") or {}
         russian = i18n.get("ru") or {}
         english = i18n.get("en") or {}
@@ -845,6 +1518,7 @@ class TradeBook:
         card = {
             "slug": raw["slug"],
             "name": name,
+            "nameEn": english.get("name") or name,
             "thumb": thumb,
             "icon": icon or thumb,
             "mod": "mod" in set(raw.get("tags") or []),
@@ -853,6 +1527,22 @@ class TradeBook:
         with self._lock:
             self._names[item_id] = card
         return card
+
+    def _catalog_item(self, item_id: str) -> dict | None:
+        with self._lock:
+            index = self._catalog_by_id
+        if index is None:
+            try:
+                index = {
+                    str(row.get("id") or ""): row
+                    for row in catalog.items(self._client)
+                    if isinstance(row, dict) and row.get("id")
+                }
+            except MarketError:
+                index = {}
+            with self._lock:
+                self._catalog_by_id = index
+        return index.get(item_id)
 
     def _find(self, order_id: str) -> dict | None:
         return next((item for item in self._mine if item["id"] == order_id), None)
@@ -919,7 +1609,7 @@ class TradeBook:
         slug: str,
         subtype: str | None,
         rank: int | None,
-    ) -> tuple[float | None, float | None, int, float | None]:
+    ) -> tuple[float | None, float | None, int, float | None, float | None]:
         key = f"{slug}|{subtype or ''}|{'' if rank is None else rank}"
         now = time.monotonic()
         with self._lock:

@@ -99,6 +99,8 @@
     }
 
     async function start() {
+      // Рисуем сразу: карточки — чистый UI, на входе юзер чаще гость-нет.
+      renderModules("user");
       const response = await fetch("/api/me");
       if (response.status === 401) {
         location.href = "/";
@@ -110,11 +112,16 @@
         who.hidden = true;
       } else {
         who.textContent = "Гостевой вход. Портфель и моды разлома откроются после входа.";
+        renderModules("guest");
       }
+    }
+
+    function renderModules(kind) {
       const root = document.querySelector("#modules");
+      root.replaceChildren();
       for (const module of modules) {
         const built = Boolean(module.href);
-        const sealed = built && module.need === "user" && me.kind !== "user";
+        const sealed = built && module.need === "user" && kind !== "user";
         const ready = built && !sealed;
         const card = document.createElement(ready ? "a" : "div");
         card.className = `mod-card rarity-${module.rarity}` + (sealed ? " is-sealed" : "");

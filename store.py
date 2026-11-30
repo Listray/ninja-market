@@ -8,8 +8,9 @@ import threading
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-DB_PATH = ROOT / "data" / "market.db"
+from paths import data_root
+
+DB_PATH = data_root() / "market.db"
 
 
 class Store:
@@ -32,8 +33,7 @@ class Store:
                 ducats INTEGER,
                 is_set INTEGER NOT NULL,
                 vaulted INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS snapshots (
+            );            CREATE TABLE IF NOT EXISTS snapshots (
                 frame TEXT PRIMARY KEY,
                 taken_at TEXT,
                 body TEXT NOT NULL
@@ -81,6 +81,10 @@ class Store:
                 low_id TEXT PRIMARY KEY,
                 high_id TEXT NOT NULL UNIQUE
             );
+            CREATE TABLE IF NOT EXISTS trade_held (
+                order_id TEXT PRIMARY KEY,
+                reason TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS live_orders (
                 slug TEXT PRIMARY KEY,
                 price INTEGER,
@@ -91,6 +95,19 @@ class Store:
             );
             """
         )
+        # Миграция: английские названия для шёпота торговцам.
+        try:
+            self._con.execute("ALTER TABLE items ADD COLUMN name_en TEXT")
+        except sqlite3.OperationalError:
+            pass
+        for statement in (
+            "ALTER TABLE flip_items ADD COLUMN name_en TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE flip_pairs ADD COLUMN name_en TEXT NOT NULL DEFAULT ''",
+        ):
+            try:
+                self._con.execute(statement)
+            except sqlite3.OperationalError:
+                pass
 
     def save_refresh(
         self,
@@ -104,7 +121,7 @@ class Store:
         with self._lock:
             self._con.execute("DELETE FROM items")
             self._con.executemany(
-                "INSERT INTO items (id, slug, name, ducats, is_set, vaulted) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO items (id, slug, name, name_en, ducats, is_set, vaulted) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 items,
             )
             self._write_snapshot("hour", hour_at, hour)
@@ -192,10 +209,12 @@ class Store:
             )
             self._con.commit()
 
-    def save_flip_items(self, rows: list[tuple[str, str]]) -> None:
+    def save_flip_items(self, rows: list[tuple[str, str, str]]) -> None:
         with self._lock:
             self._con.execute("DELETE FROM flip_items")
-            self._con.executemany("INSERT INTO flip_items (slug, name) VALUES (?, ?)", rows)
+            self._con.executemany(
+                "INSERT INTO flip_items (slug, name, name_en) VALUES (?, ?, ?)", rows
+            )
             self._con.execute(
                 "DELETE FROM flip_pairs WHERE slug NOT IN (SELECT slug FROM flip_items)"
             )
@@ -209,6 +228,13 @@ class Store:
         with self._lock:
             row = self._con.execute("SELECT name FROM flip_items WHERE slug = ?", (slug,)).fetchone()
             return row["name"] if row else slug
+
+    def flip_name_en(self, slug: str) -> str:
+        with self._lock:
+            row = self._con.execute(
+                "SELECT name_en FROM flip_items WHERE slug = ?", (slug,)
+            ).fetchone()
+            return (row["name_en"] or row["name"]) if row else slug
 
     def replace_flip_pairs(self, slug: str, pairs: list[dict], checked_at: str) -> list[dict]:
         with self._lock:
@@ -225,12 +251,13 @@ class Store:
                 self._con.execute(
                     """
                     INSERT INTO flip_pairs (
-                        id, slug, name, variant, buyer, buyer_price, buyer_qty,
+                        id, slug, name, name_en, variant, buyer, buyer_price, buyer_qty,
                         quantity, cost, profit, multi, detail, found_at, checked_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        pair["id"], slug, pair["name"], pair["variant"], pair["buyer"],
+                        pair["id"], slug, pair["name"], pair.get("nameEn") or pair["name"],
+                        pair["variant"], pair["buyer"],
                         pair["buyerPrice"], pair["buyerQty"], pair["quantity"], pair["cost"],
                         pair["profit"], 1 if pair["multi"] else 0, json.dumps(pair["fills"], ensure_ascii=False),
                         found_at, checked_at,
@@ -263,6 +290,7 @@ class Store:
             "id": row["id"],
             "slug": row["slug"],
             "name": row["name"],
+            "nameEn": row["name_en"] or row["name"],
             "variant": row["variant"],
             "buyer": row["buyer"],
             "buyerPrice": row["buyer_price"],
@@ -286,6 +314,15 @@ class Store:
                 """
             )
             return [row["slug"] for row in rows]
+
+    def ducat_info(self, slug: str) -> tuple[str, int | None] | None:
+        with self._lock:
+            row = self._con.execute(
+                "SELECT name, ducats FROM items WHERE slug = ?", (slug,)
+            ).fetchone()
+            if not row:
+                return None
+            return (row["name"], row["ducats"])
 
     def save_live(self, slug: str, quote: dict | None, fetched_at: str) -> None:
         if quote is None:
@@ -322,6 +359,42 @@ class Store:
                     "fetchedAt": row["fetched_at"],
                 }
             return quotes
+
+    def held_orders(self) -> dict[str, str]:
+        with self._lock:
+            rows = self._con.execute("SELECT order_id, reason FROM trade_held")
+            return {row["order_id"]: row["reason"] for row in rows}
+
+    def hold_reason(self, order_id: str) -> str:
+        with self._lock:
+            row = self._con.execute(
+                "SELECT reason FROM trade_held WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+            return row["reason"] if row else ""
+
+    def hold_order(self, order_id: str, reason: str) -> None:
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO trade_held (order_id, reason) VALUES (?, ?) "
+                "ON CONFLICT(order_id) DO UPDATE SET reason = excluded.reason",
+                (order_id, reason),
+            )
+            self._con.commit()
+
+    def release_order(self, order_id: str) -> None:
+        with self._lock:
+            self._con.execute("DELETE FROM trade_held WHERE order_id = ?", (order_id,))
+            self._con.commit()
+
+    def release_unknown(self, known: set[str]) -> None:
+        with self._lock:
+            rows = self._con.execute("SELECT order_id FROM trade_held").fetchall()
+            stale = [row["order_id"] for row in rows if row["order_id"] not in known]
+            for order_id in stale:
+                self._con.execute("DELETE FROM trade_held WHERE order_id = ?", (order_id,))
+            if stale:
+                self._con.commit()
 
     def trade_strategies(self) -> dict[str, str]:
         with self._lock:

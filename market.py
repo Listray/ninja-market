@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import socket
 import ssl
@@ -13,9 +14,23 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 
 V2 = "https://api.warframe.market/v2"
 V1 = "https://api.warframe.market/v1"
+
+RATE_PER_SEC = 3.0
+BURST = 2
+MAX_IN_FLIGHT = 4
+# Веса фоновых полос: интерактив всегда строго первым, фон делит бюджет пропорционально.
+LANE_WEIGHTS = {
+    "orders": 4,
+    "flip": 2,
+    "trade": 2,
+    "rivens": 1,
+    "vosfor": 1,
+    "board": 1,
+}
 
 HEADERS = {
     "Accept": "application/json",
@@ -28,6 +43,189 @@ HEADERS = {
 
 class MarketError(Exception):
     pass
+
+
+def _http_error(exc: urllib.error.HTTPError, method: str, url: str, body: dict | None) -> str:
+    raw = exc.read().decode("utf-8", errors="replace").strip()
+    detail = raw
+    try:
+        payload = json.loads(raw)
+        if isinstance(payload, dict):
+            for key in ("error", "errors", "message", "detail"):
+                if key in payload:
+                    detail = json.dumps(payload[key], ensure_ascii=False)
+                    break
+    except json.JSONDecodeError:
+        pass
+    request = json.dumps(body, ensure_ascii=False) if body is not None else ""
+    _log.error(
+        "%s %s -> HTTP %s; request=%s; response=%s",
+        method,
+        url,
+        exc.code,
+        request[:4000],
+        (detail or "<empty>")[:4000],
+    )
+    suffix = f": {detail[:500]}" if detail else ""
+    return f"Маркет ответил {exc.code}{suffix}"
+
+
+_lane_state = threading.local()
+_log = logging.getLogger(__name__)
+
+
+def set_lane(name: str) -> None:
+    """Закрепить полосу за текущим потоком (для фоновых циклов модулей)."""
+    _lane_state.name = name
+
+
+def current_lane() -> str:
+    return getattr(_lane_state, "name", None) or "interactive"
+
+
+class HostScheduler:
+    """Один бюджет запросов на хост маркета.
+
+    Полоса ``interactive`` обслуживается строго в первую очередь. Между
+    фоновыми полосами бюджет делится пропорционально весам: у каждой полосы
+    есть время следующей выдачи, после выдачи оно сдвигается на
+    ``total_weight / weight`` слотов. Потолок ``max_in_flight`` ограничивает
+    число одновременно открытых соединений, а не частоту стартов.
+    Ответ 429 ужимает общий бюджет на 30% на 60 секунд (экспоненциально,
+    с постепенным восстановлением).
+    """
+
+    def __init__(
+        self,
+        rate_per_sec: float = RATE_PER_SEC,
+        burst: int = BURST,
+        max_in_flight: int = MAX_IN_FLIGHT,
+        weights: dict[str, int] | None = None,
+    ) -> None:
+        self._cond = threading.Condition()
+        self._rate = rate_per_sec
+        self._burst = max(1, burst)
+        self._max_in_flight = max(1, max_in_flight)
+        self._weights: dict[str, int] = {"interactive": 0}
+        self._weights.update({name: max(1, int(weight)) for name, weight in (weights or {}).items()})
+        self._lanes: dict[str, deque] = {name: deque() for name in self._weights}
+        # Счётчики выданных запросов: фоновая полоса с меньшим
+        # credit/weight получает следующий слот (взвешенная справедливость).
+        self._credits: dict[str, float] = {name: 0.0 for name in self._weights}
+        self._last_at: dict[str, float] = {name: 0.0 for name in self._weights}
+        self._tokens = float(self._burst)
+        self._filled = time.monotonic()
+        self._in_flight = 0
+        self._factor = 1.0
+        self._penalty_until = 0.0
+        self._focus: set[str] | None = None
+        self._focus_until = 0.0
+
+    def focus(self, lanes: set[str], seconds: float = 120.0) -> None:
+        """На время прогрева отдаёт бюджет только этим полосам (и интерактиву)."""
+        with self._cond:
+            self._focus = set(lanes)
+            self._focus_until = time.monotonic() + seconds
+
+    def clear_focus(self) -> None:
+        """Снять фокус досрочно: прогрев окончен, делим бюджет по весам."""
+        with self._cond:
+            self._focus = None
+            self._focus_until = 0.0
+            self._cond.notify_all()
+
+    def _focus_active(self) -> bool:
+        return self._focus is not None and time.monotonic() < self._focus_until
+
+    def acquire(self, lane_name: str) -> None:
+        ticket = object()
+        with self._cond:
+            if lane_name not in self._lanes:
+                self._weights[lane_name] = 1
+                self._lanes[lane_name] = deque()
+                self._credits[lane_name] = 0.0
+                self._last_at[lane_name] = 0.0
+            lane_q = self._lanes[lane_name]
+            lane_q.append(ticket)
+            try:
+                while True:
+                    if lane_q[0] is not ticket:
+                        self._cond.wait(timeout=1.0)
+                        continue
+                    if lane_name != "interactive" and self._lanes["interactive"]:
+                        self._cond.wait(timeout=1.0)
+                        continue
+                    if lane_name != "interactive" and self._focus_active() and (self._focus is None or lane_name not in self._focus):
+                        self._cond.wait(timeout=1.0)
+                        continue
+                    if self._in_flight >= self._max_in_flight:
+                        self._cond.wait(timeout=1.0)
+                        continue
+                    self._refill()
+                    if self._tokens < 1.0:
+                        self._cond.wait(timeout=self._token_wait())
+                        continue
+                    if lane_name != "interactive":
+                        ready = [
+                            name
+                            for name, q in self._lanes.items()
+                            if name != "interactive"
+                            and q
+                            and (not self._focus_active() or (self._focus is not None and name in self._focus))
+                        ]
+                        pick = min(ready, key=lambda name: (self._credits[name] / self._weights[name], self._last_at[name], name))
+                        if pick != lane_name:
+                            self._cond.wait(timeout=1.0)
+                            continue
+                        self._credits[pick] += 1.0
+                        self._last_at[pick] = time.monotonic()
+                    self._tokens -= 1.0
+                    lane_q.popleft()
+                    self._in_flight += 1
+                    self._cond.notify_all()
+                    return
+            except BaseException:
+                try:
+                    lane_q.remove(ticket)
+                except ValueError:
+                    pass
+                self._cond.notify_all()
+                raise
+
+    def release(self) -> None:
+        with self._cond:
+            self._in_flight -= 1
+            self._cond.notify_all()
+
+    def penalize(self) -> None:
+        """Маркет ответил 429 — временно ужимаем общий бюджет."""
+        with self._cond:
+            self._factor = max(0.3, self._factor * 0.7)
+            self._penalty_until = time.monotonic() + 60.0
+
+    def stats(self) -> dict:
+        with self._cond:
+            return {
+                "lane": {name: len(q) for name, q in self._lanes.items()},
+                "inFlight": self._in_flight,
+                "factor": round(self._factor, 2),
+            }
+
+    def _refill(self) -> None:
+        now = time.monotonic()
+        if self._factor < 1.0 and now >= self._penalty_until:
+            self._factor = min(1.0, self._factor + 0.15)
+            self._penalty_until = now + 60.0
+        elapsed = now - self._filled
+        self._tokens = min(float(self._burst), self._tokens + elapsed * self._rate * self._factor)
+        self._filled = now
+
+    def _token_wait(self) -> float:
+        rate = max(0.05, self._rate * self._factor)
+        return min(1.0, max(0.01, (1.0 - self._tokens) / rate))
+
+
+SCHEDULER = HostScheduler(weights=LANE_WEIGHTS)
 
 
 def _profile_name(payload: object) -> str:
@@ -54,10 +252,9 @@ def _find_name(value: object) -> str:
 
 
 class MarketClient:
-    def __init__(self, rate_per_sec: float = 3.0) -> None:
-        self._interval = 1.0 / rate_per_sec
-        self._next = 0.0
-        self._lock = threading.Lock()
+    def __init__(self, timeout: float = 45.0, attempts: int = 6) -> None:
+        self._timeout = timeout
+        self._attempts = max(1, attempts)
 
     def items(self) -> list[dict]:
         payload = self._get_json(f"{V2}/items")
@@ -83,19 +280,22 @@ class MarketClient:
                 "device_id": device_id,
             }
         ).encode("utf-8")
-        self._pace()
-        headers = {**HEADERS, "Content-Type": "application/json", "Authorization": "JWT"}
-        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        SCHEDULER.acquire(current_lane())
         try:
-            with urllib.request.urlopen(request, timeout=45) as response:
-                header = response.headers.get("Authorization") or ""
-                payload = json.load(response)
-        except urllib.error.HTTPError as exc:
-            if exc.code in (400, 401, 403):
-                raise MarketError("Неверная почта или пароль") from exc
-            raise MarketError(f"Маркет ответил {exc.code} при входе") from exc
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise MarketError(f"Не удалось войти: {exc}") from exc
+            headers = {**HEADERS, "Content-Type": "application/json", "Authorization": "JWT"}
+            request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(request, timeout=45) as response:
+                    header = response.headers.get("Authorization") or ""
+                    payload = json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 401, 403):
+                    raise MarketError("Неверная почта или пароль") from exc
+                raise MarketError(f"Маркет ответил {exc.code} при входе") from exc
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                raise MarketError(f"Не удалось войти: {exc}") from exc
+        finally:
+            SCHEDULER.release()
         token = header.replace("JWT", "", 1).strip()
         if not token:
             raise MarketError("Маркет не вернул токен")
@@ -108,6 +308,15 @@ class MarketClient:
         if not isinstance(data, list):
             raise MarketError(f"Ордера {slug} пришли в неожиданном виде")
         return data
+
+    def create_auction(self, token: str, body: dict) -> None:
+        self._send_json(
+            "POST",
+            f"{V1}/auctions/create",
+            body,
+            token,
+            scheme="JWT",
+        )
 
     def update_auction(self, token: str, auction_id: str, body: dict) -> None:
         self._send_json(
@@ -233,6 +442,15 @@ class MarketClient:
             token,
         )
 
+    def set_orders_visible(self, token: str, visible: bool) -> None:
+        """Пакетно скрыть/показать все ордера профиля одним запросом."""
+        self._send_json(
+            "PATCH",
+            f"{V2}/orders/group/all",
+            {"visible": visible},
+            token,
+        )
+
     def close_order(self, token: str, order_id: str, quantity: int) -> None:
         self._send_json(
             "POST",
@@ -243,13 +461,6 @@ class MarketClient:
 
     def delete_order(self, token: str, order_id: str) -> None:
         self._send_json("DELETE", f"{V2}/order/{urllib.parse.quote(order_id)}", None, token)
-
-    def _pace(self) -> None:
-        with self._lock:
-            wait = self._next - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._next = time.monotonic() + self._interval
 
     def _get_json(self, url: str, token: str | None = None) -> dict:
         return self._send_json("GET", url, None, token)
@@ -269,33 +480,36 @@ class MarketClient:
             headers["Authorization"] = f"{scheme} {token}"
         if data is not None:
             headers["Content-Type"] = "application/json"
-        for attempt in range(6):
-            self._pace()
-            request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        for attempt in range(self._attempts):
+            SCHEDULER.acquire(current_lane())
             try:
-                with urllib.request.urlopen(request, timeout=45) as response:
-                    raw = response.read()
-                    return json.loads(raw) if raw else {}
-            except urllib.error.HTTPError as exc:
-                last = exc
-                if exc.code == 429 and attempt < 5:
-                    delay = 2.0 * (2 ** attempt)
-                    with self._lock:
-                        self._next = max(self._next, time.monotonic() + delay)
-                    time.sleep(delay)
-                    continue
-                if exc.code in (500, 502, 503, 504) and attempt < 3:
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
-                if exc.code == 401:
-                    raise MarketError("Сессия маркета истекла, войдите снова") from exc
-                raise MarketError(f"Маркет ответил {exc.code}") from exc
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                last = exc
-                if attempt < 3:
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
-                raise MarketError(f"Не удалось связаться с маркетом: {exc}") from exc
+                request = urllib.request.Request(url, data=data, headers=headers, method=method)
+                try:
+                    with urllib.request.urlopen(request, timeout=self._timeout) as response:
+                        raw = response.read()
+                        return json.loads(raw) if raw else {}
+                except urllib.error.HTTPError as exc:
+                    last = exc
+                    if exc.code == 429 and attempt < self._attempts - 1:
+                        SCHEDULER.penalize()
+                        delay = 2.0 * (2 ** attempt)
+                        time.sleep(delay)
+                        continue
+                    if exc.code in (500, 502, 503, 504) and attempt < min(3, self._attempts - 1):
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+                    message = _http_error(exc, method, url, body)
+                    if exc.code == 401:
+                        raise MarketError("Сессия маркета истекла, войдите снова") from exc
+                    raise MarketError(message) from exc
+                except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                    last = exc
+                    if attempt < min(3, self._attempts - 1):
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+                    raise MarketError(f"Не удалось связаться с маркетом: {exc}") from exc
+            finally:
+                SCHEDULER.release()
         raise MarketError(str(last))
 
 

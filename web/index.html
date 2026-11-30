@@ -17,8 +17,8 @@
           <span class="help-tip" id="ducat-help" role="tooltip">
             <p><strong>Дукаты/пл.</strong>Сколько дукатов выходит на одну платину в самом дешёвом ордере продавца в сети, где есть хотя бы 6 штук. Это цена, по которой предмет можно купить сейчас. Прочерк — ордер ещё не смотрели или такого нет.</p>
             <p><strong>Сутки</strong>Объём и средневзвешенная цена берутся за прошлые сутки. По ним видно, продаётся ли предмет и насколько текущий ордер выше обычной цены. Час для этого не берём: одна дешёвая сделка легко ставит предмет наверх, хотя купить по ней нельзя.</p>
-            <p><strong>Комплекты</strong>Пока галочка снята, в таблице только части. Кнопки дукатов на комплекты не действуют: у комплекта сумма другая. Для комплекта ордера не ищем: дукаты за платину считаются по суточной средневзвешенной.</p>
-            <p class="help-note">Общий поиск ордеров идёт сам и занимает несколько минут.</p>
+            <p><strong>Выгодные трейды</strong>Галочка оставляет только предметы, которые проходят пороги уведомлений из панели управления: дукатов за трейд (6 кусков) и дукатов за платину.</p>
+            <p class="help-note">Общий поиск ордеров включается в панели управления (кнопка со слайдерами) и идёт в фоне.</p>
           </span>
         </span>
       </h1>
@@ -27,27 +27,10 @@
 
   <section class="panel">
     <div class="controls">
-      <label class="search">
-        <span class="visually-hidden">Поиск по названию</span>
-        <input id="search" type="search" placeholder="Название" autocomplete="off">
-      </label>
-      <label class="volume">
-        Объём от
-        <input id="min-volume" type="number" min="0" step="1" inputmode="numeric">
-      </label>
-      <button type="button" id="refresh" class="refresh">Обновить</button>
-      <button type="button" id="scan" class="lookup">
-        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="11" cy="11" r="6" fill="none" stroke="currentColor" stroke-width="2"></circle>
-          <path d="M16 16 L21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
-        </svg>
-        <span id="scan-label">Поиск ордеров</span>
-      </button>
       <p id="status" class="status">Загрузка…</p>
     </div>
 
     <div class="filters">
-      <label class="check"><input id="show-sets" type="checkbox"> Комплекты</label>
       <div class="group" id="buckets" role="group" aria-label="Дукаты">
         <button type="button" class="chip is-on" data-bucket="15" aria-pressed="true">15</button>
         <button type="button" class="chip is-on" data-bucket="25" aria-pressed="true">25</button>
@@ -56,6 +39,8 @@
         <button type="button" class="chip is-on" data-bucket="100" aria-pressed="true">100</button>
         <button type="button" class="chip" data-bucket="other" aria-pressed="false">Прочее</button>
       </div>
+      <span class="filter-divider" aria-hidden="true"></span>
+      <label class="check"><input id="only-deals" type="checkbox"> Выгодные трейды</label>
     </div>
     <p id="error" class="error" hidden></p>
   </section>
@@ -65,10 +50,9 @@
       <thead>
         <tr>
           <th><button type="button" data-sort="name">Название</button></th>
-          <th><button type="button" data-sort="ratio" class="is-sorted" title="Дукаты за одну платину в самом дешёвом онлайн-ордере от 6 штук. Для комплекта — по суточной средневзвешенной, ордера комплектов не ищем.">Дукаты/пл.</button></th>
+          <th><button type="button" data-sort="ratio" class="is-sorted" title="Дукаты за одну платину в самом дешёвом онлайн-ордере от 6 штук">Дукаты/пл.</button></th>
           <th><button type="button" data-sort="volume" title="Сколько штук продано за прошлые сутки">Объём</button></th>
           <th><button type="button" data-sort="price" title="Средневзвешенная цена: крупные сделки влияют сильнее мелких">СВ цена</button></th>
-          <th><button type="button" data-sort="live" title="ppil — plat per item live. Цена за одну штуку в самом дешёвом ордере на продажу: продавец онлайн или в игре, в ордере хотя бы 6 штук. Офлайн не учитывается. Прочерк — такого ордера нет. Зелёный: цена выше средневзвешенной меньше чем на 1 платину, в том числе если она ниже. Жёлтый: выше больше чем на 1 платину, но ещё ниже 150% средневзвешенной. Красный: 150% средневзвешенной и больше.">ppil</button></th>
           <th><button type="button" data-sort="ducats">Дукаты</button></th>
         </tr>
       </thead>

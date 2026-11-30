@@ -6,12 +6,23 @@ dock.innerHTML = `
     <h2>Уведомления</h2>
     <div id="inbox-list"></div>
   </section>
+  <section id="controls" class="inbox controls" hidden>
+    <h2>Управление</h2>
+    <div id="controls-list"></div>
+  </section>
   <button type="button" id="bell" class="bell" aria-label="Уведомления">
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z" fill="none" stroke="currentColor" stroke-width="2"></path>
       <path d="M10 18a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2"></path>
     </svg>
     <span id="bell-badge" class="badge-dot" hidden></span>
+  </button>
+  <button type="button" id="controls-btn" class="bell" aria-label="Управление модулями">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+      <circle cx="16" cy="7" r="2.4" fill="none" stroke="currentColor" stroke-width="2"></circle>
+      <circle cx="10" cy="17" r="2.4" fill="none" stroke="currentColor" stroke-width="2"></circle>
+    </svg>
   </button>
 `;
 document.body.appendChild(dock);
@@ -24,11 +35,169 @@ let items = [];
 let toastTimer = 0;
 let shownToast = "";
 const toasted = new Set();
+const panelAnimations = new WeakMap();
+
+function isPanelOpening(panel) {
+  return panel.hidden || panel.classList.contains("is-closing");
+}
+
+function setPanelOpen(panel, open) {
+  const closing = panel.classList.contains("is-closing");
+  if ((open && !panel.hidden && !closing) || (!open && (panel.hidden || closing))) return;
+  panelAnimations.get(panel)?.cancel();
+  panelAnimations.delete(panel);
+  panel.classList.remove("is-closing");
+  if (open) panel.hidden = false;
+
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reducedMotion || typeof panel.animate !== "function") {
+    panel.hidden = !open;
+    return;
+  }
+
+  const animation = panel.animate(
+    open
+      ? [
+          { opacity: 0, transform: "translateY(12px) scale(0.97)" },
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+        ]
+      : [
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+          { opacity: 0, transform: "translateY(12px) scale(0.97)" },
+        ],
+    { duration: open ? 180 : 140, easing: open ? "cubic-bezier(0.16, 1, 0.3, 1)" : "ease-in", fill: open ? "none" : "forwards" },
+  );
+  panelAnimations.set(panel, animation);
+  if (!open) panel.classList.add("is-closing");
+  animation.onfinish = () => {
+    if (panelAnimations.get(panel) !== animation) return;
+    panelAnimations.delete(panel);
+    if (open) return;
+    panel.hidden = true;
+    panel.classList.remove("is-closing");
+    animation.cancel();
+  };
+}
 
 dock.querySelector("#bell").addEventListener("click", () => {
-  inboxEl.hidden = !inboxEl.hidden;
-  renderList();
+  const opening = isPanelOpening(inboxEl);
+  setPanelOpen(inboxEl, opening);
+  setPanelOpen(controlsEl, false);
+  if (opening) renderList();
+  else markAllRead();
 });
+
+/* Мастер-панель: жизненный цикл модулей и их уведомления. */
+const controlsEl = dock.querySelector("#controls");
+const controlsListEl = dock.querySelector("#controls-list");
+
+dock.querySelector("#controls-btn").addEventListener("click", () => {
+  const opening = isPanelOpening(controlsEl);
+  setPanelOpen(controlsEl, opening);
+  setPanelOpen(inboxEl, false);
+  if (opening) loadControls();
+});
+
+async function loadControls() {
+  try {
+    const response = await fetch("/api/controls");
+    if (!response.ok) return;
+    renderControls(await response.json());
+  } catch (error) {
+    return;
+  }
+}
+
+async function saveControls(patch) {
+  try {
+    const response = await fetch("/api/controls", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!response.ok) return;
+    renderControls(await response.json());
+  } catch (error) {
+    return;
+  }
+}
+
+function controlSwitch(label, on, handler, disabled = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `switch${on ? " is-on" : ""}`;
+  button.disabled = disabled;
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  button.innerHTML = `<span class="switch-label"></span><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>`;
+  button.querySelector(".switch-label").textContent = label;
+  button.addEventListener("click", () => handler(!on));
+  return button;
+}
+
+function controlNumber(label, value, handler, minimum = 0) {
+  const wrap = document.createElement("label");
+  wrap.className = "controls-number";
+  const caption = document.createElement("span");
+  caption.textContent = label;
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = String(minimum);
+  input.step = "1";
+  input.value = String(value);
+  input.addEventListener("change", () => handler(Math.max(minimum, Number(input.value) || minimum)));
+  wrap.append(caption, input);
+  return wrap;
+}
+
+function renderControls(data) {
+  controlsListEl.replaceChildren();
+  const columns = [];
+
+  const trade = document.createElement("div");
+  trade.className = "controls-module";
+  trade.innerHTML = "<h3>Портфель</h3>";
+  trade.appendChild(controlSwitch("Ведение цен", !!data.trade?.enabled, (on) => saveControls({ trade: { enabled: on } })));
+  trade.appendChild(controlSwitch("Уведомления", !!data.trade?.notify, (on) => saveControls({ trade: { notify: on } }), !data.trade?.enabled));
+  trade.appendChild(controlNumber("Минимальная цена, п.", data.trade?.floor ?? 4, (value) => saveControls({ trade: { floor: value } }), 1));
+  columns.push(trade);
+
+  const flip = document.createElement("div");
+  flip.className = "controls-module";
+  flip.innerHTML = "<h3>Перекуп</h3>";
+  flip.appendChild(controlSwitch("Поиск сделок", !!data.flip?.enabled, (on) => saveControls({ flip: { enabled: on } })));
+  flip.appendChild(controlSwitch("Уведомления", !!data.flip?.notify, (on) => saveControls({ flip: { notify: on } }), !data.flip?.enabled));
+  flip.appendChild(controlNumber("Порог уведомлений, п.", data.flip?.notifyMin ?? 8, (value) => saveControls({ flip: { notifyMin: value } })));
+  columns.push(flip);
+
+  const ducats = document.createElement("div");
+  ducats.className = "controls-module";
+  ducats.innerHTML = "<h3>Дуканатор</h3>";
+  ducats.appendChild(controlSwitch("Поиск ордеров", !!data.orders?.enabled, (on) => saveControls({ orders: { enabled: on } })));
+  ducats.appendChild(controlSwitch("Уведомления", !!data.orders?.notify, (on) => saveControls({ orders: { notify: on } }), !data.orders?.enabled));
+  ducats.appendChild(controlNumber("Дукатов за трейд", data.orders?.notifyDucats ?? 600, (value) => saveControls({ orders: { notifyDucats: value } })));
+  ducats.appendChild(controlNumber("Дукатов за платину", data.orders?.notifyRatio ?? 10, (value) => saveControls({ orders: { notifyRatio: value } })));
+  columns.push(ducats);
+
+  const vosfor = document.createElement("div");
+  vosfor.className = "controls-module";
+  vosfor.innerHTML = "<h3>Восфоронатор</h3>";
+  const segments = document.createElement("div");
+  segments.className = "controls-segments";
+  const mode = data.vosfor?.mode || "all";
+  for (const [value, label] of [["off", "Выкл"], ["all", "Все"], ["packs", "Паки"]]) {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.textContent = label;
+    option.className = `controls-segment${mode === value ? " is-on" : ""}`;
+    option.setAttribute("aria-pressed", mode === value ? "true" : "false");
+    option.addEventListener("click", () => saveControls({ vosfor: { mode: value } }));
+    segments.appendChild(option);
+  }
+  vosfor.appendChild(segments);
+  columns.push(vosfor);
+
+  for (const column of columns) controlsListEl.appendChild(column);
+}
 
 toastEl.addEventListener("click", () => openItem(shownToast));
 listEl.addEventListener("click", (event) => {
@@ -111,6 +280,23 @@ function sinkToast() {
   }, 280);
 }
 
+async function markAllRead() {
+  if (!items.some((item) => !item.read)) return;
+  for (const item of items) item.read = true;
+  badgeEl.hidden = true;
+  renderList();
+  try {
+    await fetch("/api/notifications/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ all: true }),
+    });
+  } catch (error) {
+    return;
+  }
+  refreshInbox();
+}
+
 async function openItem(id) {
   const item = items.find((entry) => entry.id === id);
   if (!item) return;
@@ -126,6 +312,83 @@ async function openItem(id) {
 
 refreshInbox();
 setInterval(refreshInbox, 4000);
+
+window.paintSkeletonRows = function (tbody, count, columns) {
+  if (!tbody) return;
+  tbody.replaceChildren();
+  for (let i = 0; i < count; i += 1) {
+    const tr = document.createElement("tr");
+    tr.className = "skel-row";
+    tr.setAttribute("aria-hidden", "true");
+    for (let c = 0; c < columns; c += 1) {
+      const td = document.createElement("td");
+      const bar = document.createElement("span");
+      bar.className = "skel";
+      bar.style.width = `${48 + ((i * 17 + c * 29) % 45)}%`;
+      td.appendChild(bar);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+};
+
+window.clearSkeletons = function (root) {
+  if (!root) return;
+  root.querySelectorAll(".skel-row, .skel-card").forEach((node) => node.remove());
+};
+
+window.whisperText = function ({ seller, name, nameEn = "", rank = null, quantity = 1, price, side = "buy" }) {
+  if (!seller || !name || !Number.isFinite(price)) return "";
+  const tradeName = nameEn || name;
+  const total = Math.round(price * Math.max(1, quantity || 1));
+  const label = rank == null ? tradeName : `${tradeName} (rank ${rank})`;
+  const qty = quantity > 1 ? ` (x${quantity})` : "";
+  const action = side === "sell" ? "sell" : "buy";
+  return `/w ${seller} Hi! I want to ${action}: "${label}"${qty} for ${total} platinum. (ninja.market)`;
+};
+
+window.copyText = async function (text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (error) {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (error2) {
+      ok = false;
+    }
+    area.remove();
+    return ok;
+  }
+};
+
+window.whisperButton = function (fields) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "icon-button whisper-button";
+  button.title = "Скопировать сообщение торговцу";
+  button.setAttribute("aria-label", `Скопировать сообщение для ${fields.seller || "торговца"}`);
+  button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M4 6h16v10H9l-5 4V6Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+    <path d="M8 10h8M8 13h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+  </svg>`;
+  button.addEventListener("click", async () => {
+    const text = window.whisperText(fields);
+    if (!text) return;
+    if (await window.copyText(text)) {
+      button.classList.add("is-busy");
+      window.setTimeout(() => button.classList.remove("is-busy"), 1200);
+    }
+  });
+  return button;
+};
 
 const STATUS_LABEL = {
   ingame: "В игре",
@@ -181,6 +444,11 @@ function paintProfile(me) {
   const current = me.status || "offline";
   status.className = me.error ? "profile-status is-error" : `profile-status is-${me.kind === "user" ? current : "guest"}`;
   status.textContent = me.error || (me.kind === "user" ? STATUS_LABEL[current] || "Не в сети" : "Гостевой вход");
+  if (me.pending && !me.error) {
+    status.textContent += "…";
+    status.title = "Скрываю ордера перед выходом в сеть";
+    setTimeout(loadProfile, 3000);
+  }
   text.append(name, status);
   profile.append(avatar, text);
   const menu = document.createElement("div");
@@ -322,3 +590,75 @@ document.addEventListener("pointerout", (event) => {
   resetTilt(tiltedCard);
   tiltedCard = null;
 });
+
+const warmEl = document.createElement("div");
+warmEl.className = "warm";
+warmEl.hidden = true;
+warmEl.innerHTML = `
+  <div class="warm-card">
+    <h2>Загружаем данные аккаунта</h2>
+    <p class="hint">Портфель и моды разлома. Страницы откроются, как только всё будет на месте.</p>
+    <div class="warm-track"><div id="warm-fill" class="warm-fill"></div></div>
+    <p id="warm-note" class="hint"></p>
+    <p id="warm-error" class="error" hidden></p>
+    <button id="warm-skip" class="warm-skip" type="button">Продолжить без ожидания</button>
+  </div>
+`;
+document.body.appendChild(warmEl);
+const warmFillEl = warmEl.querySelector("#warm-fill");
+const warmNoteEl = warmEl.querySelector("#warm-note");
+const warmErrorEl = warmEl.querySelector("#warm-error");
+const warmSkipEl = warmEl.querySelector("#warm-skip");
+// Экран прогрева нужен только модулям, которые тянут данные аккаунта.
+const warmNeeded = document.body.hasAttribute("data-warm");
+// Пропуск помним в пределах вкладки и эпохи (запуска сервера): новый запуск
+// приложения — новый прогрев, и старый пропуск не должен его скрывать.
+let warmEpoch = "";
+const warmSkipped = () => warmEpoch && sessionStorage.getItem("warm-skip-epoch") === warmEpoch;
+warmSkipEl.addEventListener("click", () => {
+  if (warmEpoch) sessionStorage.setItem("warm-skip-epoch", warmEpoch);
+  warmEl.hidden = true;
+});
+
+async function checkWarmup() {
+  if (!warmNeeded) return;
+  let payload;
+  try {
+    const response = await fetch("/api/warmup", { credentials: "include" });
+    if (!response.ok) return;
+    payload = await response.json();
+  } catch (error) {
+    return;
+  }
+  if (payload.epoch) warmEpoch = payload.epoch;
+  if (payload.guest || payload.done || warmSkipped()) {
+    warmEl.hidden = true;
+    return;
+  }
+  warmEl.hidden = false;
+  warmFillEl.style.width = `${payload.percent || 0}%`;
+  const parts = [];
+  const trade = payload.trade;
+  if (trade) {
+    if (trade.stage === "orders") parts.push("портфель: получаю список ордеров");
+    else if (trade.stage === "items") parts.push(`портфель: предметы ${trade.itemsDone || 0}/${trade.itemsTotal || 0}`);
+    else if (trade.stage === "done") parts.push("портфель готов");
+    else parts.push(`портфель ${trade.doneCount || 0}/${trade.total || 0}`);
+  }
+  const rivens = payload.rivens;
+  if (rivens) {
+    if (rivens.stage === "dictionaries") parts.push("моды разлома: справочники");
+    else if (rivens.stage === "auctions") {
+      parts.push((rivens.auctionsTotal || 0) > 0 ? `моды разлома: аукционы ${rivens.auctionsDone || 0}/${rivens.auctionsTotal}` : "моды разлома: получаю аукционы");
+    }
+    else if (rivens.stage === "done") parts.push("моды разлома готовы");
+    else parts.push(`моды разлома ${rivens.doneCount || 0}/${rivens.total || 0}`);
+  }
+  warmNoteEl.textContent = parts.join(" · ");
+  const errors = [payload.trade && payload.trade.error, payload.rivens && payload.rivens.error].filter(Boolean);
+  warmErrorEl.hidden = !errors.length;
+  warmErrorEl.textContent = errors.join(" ");
+}
+
+checkWarmup();
+setInterval(checkWarmup, 700);

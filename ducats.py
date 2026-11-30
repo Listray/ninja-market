@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import catalog
 from market import MarketClient, MarketError
 from store import Store
 
@@ -17,17 +18,20 @@ def bucket_for(ducats: int | None) -> str:
 
 
 def refresh(client: MarketClient, store: Store) -> dict:
-    catalog = client.items()
+    print("Дуканатор: загружаю каталог…", flush=True)
+    items = catalog.items(client)
+    print(f"Дуканатор: каталог {len(items)} предметов, статистика дукатов…", flush=True)
     payload = client.ducats()
     hour = _entries(payload.get("previous_hour"))
     day = _entries(payload.get("previous_day"))
     wanted = {entry["item"] for entry in hour} | {entry["item"] for entry in day}
-    items = [_item_row(raw) for raw in catalog if raw.get("id") in wanted]
+    items = [_item_row(raw) for raw in items if raw.get("id") in wanted]
     found = {row[0] for row in items}
     known = {entry["item"]: entry for entry in hour + day}
     for item_id in wanted - found:
         entry = known.get(item_id) or {}
         items.append((item_id, "", "Без названия", entry.get("ducats"), 0, 0))
+    print(f"Дуканатор: обновляю таблицу ({len(items)} строк)…", flush=True)
     fetched_at = datetime.now(timezone.utc).isoformat()
     store.save_refresh(
         items,
@@ -60,6 +64,7 @@ def board(store: Store) -> dict:
                 "id": item_id,
                 "slug": item["slug"],
                 "name": item["name"],
+                "nameEn": item.get("name_en") or item["name"],
                 "ducats": ducats,
                 "bucket": bucket_for(ducats),
                 "isSet": bool(item["is_set"]),
@@ -98,6 +103,7 @@ def _item_row(raw: dict) -> tuple:
         raw["id"],
         raw.get("slug") or "",
         russian or english or raw.get("slug") or "Без названия",
+        english or russian or raw.get("slug") or "",
         raw.get("ducats"),
         1 if "set" in tags else 0,
         1 if raw.get("vaulted") else 0,

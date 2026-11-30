@@ -37,3 +37,8 @@ class Inbox:
                     item["read"] = True
                     return dict(item)
         return None
+
+    def read_all(self) -> None:
+        with self._lock:
+            for item in self._items:
+                item["read"] = True

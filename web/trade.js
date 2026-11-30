@@ -1,9 +1,12 @@
-const enabledEl = document.querySelector("#enabled");
 const newGroupEl = document.querySelector("#new-group");
-const floorEl = document.querySelector("#floor");
 const statusEl = document.querySelector("#status");
 const errorEl = document.querySelector("#error");
+const repriceEl = document.querySelector("#reprice");
+const repriceFillEl = document.querySelector("#reprice-fill");
+const repriceNoteEl = document.querySelector("#reprice-note");
 const gateEl = document.querySelector("#gate");
+const searchEl = document.querySelector("#search");
+const nameLangEl = document.querySelector("#name-lang");
 const rowsEl = document.querySelector("#rows");
 const emptyEl = document.querySelector("#empty");
 const confirmEl = document.querySelector("#confirm");
@@ -24,8 +27,83 @@ const editRankHint = document.querySelector("#edit-rank-hint");
 const editError = document.querySelector("#edit-error");
 const editDelete = document.querySelector("#edit-delete");
 const editCancel = document.querySelector("#edit-cancel");
+const newOrderEl = document.querySelector("#new-order");
+const newOrderModal = document.querySelector("#new-order-modal");
+const newOrderForm = document.querySelector("#new-order-form");
+const newOrderClose = document.querySelector("#new-order-close");
+const newOrderCancel = document.querySelector("#new-order-cancel");
+const newOrderSubmit = document.querySelector("#new-order-submit");
+const newItemEl = document.querySelector("#new-item");
+const newItemList = document.querySelector("#new-item-list");
+const newPriceEl = document.querySelector("#new-price");
+const newQuantityEl = document.querySelector("#new-quantity");
+const newPerTradeEl = document.querySelector("#new-per-trade");
+const newRankLabel = document.querySelector("#new-rank-label");
+const newRankEl = document.querySelector("#new-rank");
+const newSubtypeLabel = document.querySelector("#new-subtype-label");
+const newSubtypeEl = document.querySelector("#new-subtype");
+const newStarsEl = document.querySelector("#new-stars");
+const newCyanEl = document.querySelector("#new-cyan");
+const newAmberEl = document.querySelector("#new-amber");
+const newStrategyEl = document.querySelector("#new-strategy");
+const newGroupIdEl = document.querySelector("#new-group-id");
+const newAutoHint = document.querySelector("#new-auto-hint");
+const newOrderError = document.querySelector("#new-order-error");
 const countFormat = new Intl.NumberFormat("ru-RU");
 const FOLD_KEY = "nm-portfolio-folded";
+const NAME_LANG_KEY = "nm-name-lang";
+
+paintSkeletonRows(rowsEl, 8, 6);
+
+let nameLang = localStorage.getItem(NAME_LANG_KEY) === "en" ? "en" : "ru";
+let query = "";
+let renamingId = "";
+
+const langThumbEl = nameLangEl.querySelector(".lang-thumb");
+
+function paintLangButton() {
+  nameLangEl.querySelectorAll("span[data-lang]").forEach((span) => {
+    span.classList.toggle("is-on", span.dataset.lang === nameLang);
+  });
+  nameLangEl.setAttribute("aria-pressed", nameLang === "en" ? "true" : "false");
+  moveLangThumb();
+}
+
+/* Подложка плавно подползает под активный язык. */
+function moveLangThumb() {
+  if (!langThumbEl) return;
+  const active = nameLangEl.querySelector(`span[data-lang="${nameLang}"]`);
+  if (!active) return;
+  langThumbEl.style.width = `${active.offsetWidth}px`;
+  langThumbEl.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+
+window.addEventListener("resize", moveLangThumb);
+requestAnimationFrame(moveLangThumb);
+
+paintLangButton();
+
+nameLangEl.addEventListener("click", () => {
+  nameLang = nameLang === "ru" ? "en" : "ru";
+  localStorage.setItem(NAME_LANG_KEY, nameLang);
+  paintLangButton();
+  render(true);
+});
+
+searchEl.addEventListener("input", () => {
+  query = searchEl.value.trim().toLowerCase();
+  render(true);
+});
+
+function displayName(row) {
+  return nameLang === "en" && row.nameEn ? row.nameEn : row.name;
+}
+
+function matchesQuery(row) {
+  if (!query) return true;
+  const haystack = `${row.name || ""}\n${row.nameEn || ""}`.toLowerCase();
+  return haystack.includes(query);
+}
 
 const STRATEGIES = [
   ["manual", "Вручную"],
@@ -37,9 +115,6 @@ const STRATEGIES = [
 const state = {
   me: null,
   board: null,
-  enabled: null,
-  floor: null,
-  saveGen: 0,
   focusGroup: "",
   dragging: "",
   folding: false,
@@ -47,27 +122,18 @@ const state = {
   typedPrice: "",
   onYes: null,
   onNo: null,
+  createItems: null,
+  creating: false,
 };
 
-const folded = new Set(readFolded());
+let createItemsPromise = null;
+let newOrderMotion = null;
 
-enabledEl.addEventListener("click", () => {
-  if (!state.me || state.me.kind !== "user") return;
-  state.enabled = !currentEnabled();
-  render();
-  saveSettings();
-});
+const folded = new Set(readFolded());
 
 newGroupEl.addEventListener("click", () => {
   if (!state.me || state.me.kind !== "user") return;
   createGroup("");
-});
-
-floorEl.addEventListener("change", () => {
-  const floor = Math.max(1, Number(floorEl.value) || 1);
-  state.floor = floor;
-  floorEl.value = String(floor);
-  saveSettings();
 });
 
 confirmYes.addEventListener("click", () => {
@@ -104,11 +170,6 @@ function readFolded() {
   }
 }
 
-function currentEnabled() {
-  if (state.enabled !== null) return state.enabled;
-  return Boolean(state.board?.enabled);
-}
-
 function closeConfirm() {
   state.onYes = null;
   state.onNo = null;
@@ -125,7 +186,7 @@ function ask(text, onYes, onNo, yesLabel) {
 
 function busy() {
   const el = document.activeElement;
-  return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden);
+  return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden || !newOrderModal.hidden);
 }
 
 editCancel.addEventListener("click", () => closeEdit());
@@ -151,6 +212,286 @@ for (const [value, label] of STRATEGIES) {
   editStrategy.appendChild(option);
 }
 
+for (const [value, label] of STRATEGIES) {
+  const option = document.createElement("option");
+  option.value = value;
+  option.textContent = label;
+  newStrategyEl.appendChild(option);
+}
+
+newOrderEl.addEventListener("click", openNewOrder);
+newOrderClose.addEventListener("click", closeNewOrder);
+newOrderCancel.addEventListener("click", closeNewOrder);
+newOrderForm.addEventListener("submit", createOrder);
+newStrategyEl.addEventListener("change", updateNewStrategy);
+newItemEl.addEventListener("input", () => {
+  newItemEl.dataset.itemId = "";
+  paintNewItemFields();
+  showNewItemMatches();
+});
+newItemEl.addEventListener("focus", showNewItemMatches);
+document.addEventListener("click", (event) => {
+  if (event.target !== newItemEl && !newItemList.contains(event.target)) newItemList.hidden = true;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !newOrderModal.hidden && newItemList.hidden) closeNewOrder();
+});
+
+function selectedNewItem() {
+  return (state.createItems || []).find((item) => item.id === newItemEl.dataset.itemId) || null;
+}
+
+function newItemName(item) {
+  return nameLang === "en" && item.nameEn ? item.nameEn : item.name;
+}
+
+function showNewItemMatches() {
+  newItemList.replaceChildren();
+  const text = newItemEl.value.trim().toLocaleLowerCase("ru");
+  if (!text || !state.createItems) {
+    newItemList.hidden = true;
+    return;
+  }
+  const matches = state.createItems.filter((item) =>
+    `${item.name || ""}\n${item.nameEn || ""}`.toLocaleLowerCase("ru").includes(text)
+  ).slice(0, 10);
+  for (const item of matches) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "autocomplete-option";
+    button.textContent = newItemName(item);
+    button.title = nameLang === "en" ? item.name : item.nameEn;
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      newItemEl.value = newItemName(item);
+      newItemEl.dataset.itemId = item.id;
+      newItemList.hidden = true;
+      newRankEl.value = "0";
+      newCyanEl.value = "0";
+      newAmberEl.value = "0";
+      paintNewItemFields();
+      newItemEl.focus();
+    });
+    newItemList.appendChild(button);
+  }
+  newItemList.hidden = matches.length === 0;
+}
+
+function paintNewItemFields() {
+  const item = selectedNewItem();
+  const ranked = Number.isInteger(item?.maxRank);
+  newRankLabel.hidden = !ranked;
+  if (ranked) {
+    newRankEl.max = String(item.maxRank);
+  }
+  const subtypes = item?.subtypes || [];
+  newSubtypeLabel.hidden = subtypes.length === 0;
+  newSubtypeEl.replaceChildren();
+  for (const subtype of subtypes) {
+    const option = document.createElement("option");
+    option.value = subtype;
+    option.textContent = subtype;
+    newSubtypeEl.appendChild(option);
+  }
+  newStarsEl.hidden = !item?.sculpture;
+  updateCreateSubmit();
+}
+
+function updateNewStrategy() {
+  const auto = newStrategyEl.value !== "manual";
+  newPriceEl.disabled = auto;
+  newAutoHint.hidden = !auto;
+}
+
+function updateCreateSubmit() {
+  newOrderSubmit.disabled = state.creating || !selectedNewItem();
+}
+
+function fillNewGroups() {
+  newGroupIdEl.replaceChildren();
+  const root = document.createElement("option");
+  root.value = "";
+  root.textContent = "Вне групп";
+  newGroupIdEl.appendChild(root);
+  const groups = state.board?.groups || [];
+  const walked = new Set();
+  function walk(parentId, depth) {
+    for (const group of groups.filter((item) => (item.parentId || "") === parentId)) {
+      if (walked.has(group.id)) continue;
+      walked.add(group.id);
+      const option = document.createElement("option");
+      option.value = group.id;
+      option.textContent = `${" ".repeat(depth * 2)}${group.name}`;
+      newGroupIdEl.appendChild(option);
+      walk(group.id, depth + 1);
+    }
+  }
+  walk("", 0);
+}
+
+async function loadNewItems() {
+  if (state.createItems) return state.createItems;
+  if (!createItemsPromise) {
+    createItemsPromise = fetch("/api/trade/items").then(async (response) => {
+      if (response.status === 401) {
+        state.me = { kind: "guest" };
+        closeNewOrder();
+        render(true);
+        return null;
+      }
+      const payload = await response.json();
+      if (payload.error) throw new Error(payload.error);
+      state.createItems = payload.items || [];
+      return state.createItems;
+    }).catch((error) => {
+      createItemsPromise = null;
+      throw error;
+    });
+  }
+  return createItemsPromise;
+}
+
+async function openNewOrder() {
+  if (!state.me || state.me.kind !== "user") return;
+  newOrderForm.reset();
+  newItemEl.dataset.itemId = "";
+  newItemEl.disabled = true;
+  newItemEl.placeholder = "Загрузка каталога…";
+  newStrategyEl.value = "manual";
+  updateNewStrategy();
+  fillNewGroups();
+  paintNewItemFields();
+  showNewOrderError("");
+  animateNewOrder(true);
+  try {
+    await loadNewItems();
+    newItemEl.disabled = false;
+    newItemEl.placeholder = "Начните вводить название";
+    if (!newOrderModal.hidden) newItemEl.focus();
+  } catch (error) {
+    newItemEl.placeholder = "Каталог недоступен";
+    showNewOrderError(error.message || "Не удалось загрузить каталог.");
+  }
+}
+
+function closeNewOrder() {
+  if (state.creating || newOrderModal.hidden || newOrderModal.classList.contains("is-closing")) return;
+  newItemList.hidden = true;
+  showNewOrderError("");
+  animateNewOrder(false);
+}
+
+function animateNewOrder(open) {
+  if (newOrderMotion) {
+    for (const animation of newOrderMotion) animation.cancel();
+    newOrderMotion = null;
+  }
+  newOrderModal.classList.remove("is-closing");
+  if (open) newOrderModal.hidden = false;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reducedMotion || typeof newOrderModal.animate !== "function") {
+    newOrderModal.hidden = !open;
+    return;
+  }
+  const duration = open ? 180 : 140;
+  const animations = [
+    newOrderModal.animate(
+      open ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }],
+      { duration, easing: "ease-out", fill: open ? "none" : "forwards" },
+    ),
+    newOrderForm.animate(
+      open
+        ? [{ opacity: 0, transform: "translateY(12px) scale(0.97)" }, { opacity: 1, transform: "translateY(0) scale(1)" }]
+        : [{ opacity: 1, transform: "translateY(0) scale(1)" }, { opacity: 0, transform: "translateY(12px) scale(0.97)" }],
+      { duration, easing: open ? "cubic-bezier(0.16, 1, 0.3, 1)" : "ease-in", fill: open ? "none" : "forwards" },
+    ),
+  ];
+  newOrderMotion = animations;
+  if (!open) newOrderModal.classList.add("is-closing");
+  animations[0].onfinish = () => {
+    if (newOrderMotion !== animations) return;
+    newOrderMotion = null;
+    for (const animation of animations) animation.cancel();
+    newOrderModal.hidden = !open;
+    newOrderModal.classList.remove("is-closing");
+  };
+}
+
+function showNewOrderError(text) {
+  newOrderError.hidden = !text;
+  newOrderError.textContent = text;
+}
+
+async function createOrder(event) {
+  event.preventDefault();
+  if (state.creating) return;
+  const item = selectedNewItem();
+  if (!item) {
+    showNewOrderError("Выберите предмет из подсказок.");
+    return;
+  }
+  const strategy = newStrategyEl.value;
+  const price = strategy === "manual" ? countInput(newPriceEl.value, 1) : null;
+  const quantity = countInput(newQuantityEl.value, 1);
+  const perTrade = countInput(newPerTradeEl.value, 1);
+  if ((strategy === "manual" && price == null) || quantity == null) {
+    showNewOrderError("Цена и количество — целые числа от 1.");
+    return;
+  }
+  if (perTrade == null || perTrade > quantity) {
+    showNewOrderError("За одну сделку — целое число от 1 до общего количества.");
+    return;
+  }
+  const body = {
+    itemId: item.id,
+    price,
+    quantity,
+    perTrade,
+    strategy,
+    groupId: newGroupIdEl.value,
+  };
+  if (Number.isInteger(item.maxRank)) {
+    const rank = countInput(newRankEl.value, 0);
+    if (rank == null || rank > item.maxRank) {
+      showNewOrderError(`Ранг — целое число от 0 до ${item.maxRank}.`);
+      return;
+    }
+    body.rank = rank;
+  }
+  if (item.subtypes.length) body.subtype = newSubtypeEl.value;
+  if (item.sculpture) {
+    const cyanStars = countInput(newCyanEl.value, 0);
+    const amberStars = countInput(newAmberEl.value, 0);
+    if (cyanStars == null || cyanStars > 3 || amberStars == null || amberStars > 2) {
+      showNewOrderError("У скульптуры: циановых звёзд 0–3, янтарных 0–2.");
+      return;
+    }
+    body.cyanStars = cyanStars;
+    body.amberStars = amberStars;
+  }
+  state.creating = true;
+  updateCreateSubmit();
+  showNewOrderError("");
+  try {
+    const payload = await post("/api/trade/create", body);
+    if (!payload) return;
+    state.board = payload;
+    if (payload.error) {
+      showNewOrderError(payload.error);
+      return;
+    }
+    state.creating = false;
+    closeNewOrder();
+    reveal(newGroupIdEl.value, payload.groups || []);
+    render(true);
+  } catch {
+    showNewOrderError("Не удалось связаться с сервером. Проверьте ордер на маркете перед повторной попыткой.");
+  } finally {
+    state.creating = false;
+    updateCreateSubmit();
+  }
+}
+
 async function post(url, body) {
   const response = await fetch(url, {
     method: "POST",
@@ -163,19 +504,6 @@ async function post(url, body) {
     return null;
   }
   return response.json();
-}
-
-async function saveSettings() {
-  const gen = ++state.saveGen;
-  const payload = await post("/api/trade/settings", {
-    enabled: currentEnabled(),
-    floor: state.floor == null ? Number(floorEl.value) || 4 : state.floor,
-  });
-  if (!payload || gen !== state.saveGen) return;
-  state.board = payload;
-  state.enabled = payload.enabled;
-  state.floor = payload.floor;
-  render();
 }
 
 async function saveStrategy(id, strategy) {
@@ -200,6 +528,42 @@ async function createGroup(parentId) {
   state.focusGroup = payload.createdId || "";
   render(true);
 }
+
+function startRename(id) {
+  renamingId = id;
+  render(true);
+  const input = rowsEl.querySelector(`[data-rename="${CSS.escape(id)}"]`);
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+function commitRename() {
+  const id = renamingId;
+  const input = rowsEl.querySelector(`[data-rename="${CSS.escape(id)}"]`);
+  renamingId = "";
+  const group = (state.board?.groups || []).find((item) => item.id === id);
+  const title = input ? input.value.trim() : "";
+  if (group && title && title !== group.name) {
+    renameGroup(id, title);
+  } else {
+    render(true);
+  }
+}
+
+function cancelRename() {
+  renamingId = "";
+  render(true);
+}
+
+/* Клик вне редактируемого названия применяет переименование. */
+document.addEventListener("mousedown", (event) => {
+  if (!renamingId) return;
+  if (event.target.closest(`[data-rename="${CSS.escape(renamingId)}"]`)) return;
+  if (event.target.closest(".row-actions") && event.target.closest("tr")?.dataset.groupId === renamingId) return;
+  commitRename();
+});
 
 async function renameGroup(id, name) {
   const payload = await post("/api/trade/group/rename", { id, name });
@@ -248,31 +612,34 @@ async function tick() {
     return;
   }
   state.board = await response.json();
-  if (state.enabled === null) state.enabled = state.board.enabled;
-  if (state.floor === null) {
-    state.floor = state.board.floor;
-    floorEl.value = String(state.board.floor);
-  }
   render();
 }
 
 function render(force) {
   const user = state.me && state.me.kind === "user";
+  clearSkeletons(rowsEl);
   gateEl.hidden = user;
   newGroupEl.disabled = !user;
+  newOrderEl.disabled = !user;
   const board = state.board;
   errorEl.hidden = !board?.error;
   errorEl.textContent = board?.error || "";
-  const enabled = currentEnabled();
-  enabledEl.classList.toggle("is-on", enabled);
-  enabledEl.setAttribute("aria-pressed", enabled ? "true" : "false");
-  enabledEl.disabled = !user;
-  const rows = (board?.rows || []).filter((row) => row.type === "sell");
+  const enabled = Boolean(board?.enabled);
+  const rows = (board?.rows || []).filter((row) => row.type === "sell").filter(matchesQuery);
   const groups = board?.groups || [];
   statusEl.textContent = user
     ? `${enabled ? "Цены обновляются" : "Ведение выключено"} · ордеров ${countFormat.format(rows.length)}`
     : "Нужен вход";
+  const reprice = board?.reprice;
+  const done = reprice?.done || 0;
+  const total = reprice?.total || 0;
+  repriceEl.hidden = !user || !total || done >= total;
+  if (!repriceEl.hidden) {
+    repriceFillEl.style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+    repriceNoteEl.textContent = `переоценка ${done}/${total}`;
+  }
   emptyEl.hidden = !user || rows.length !== 0 || groups.length !== 0;
+  emptyEl.textContent = query ? "Ничего не найдено." : "Ордеров продажи нет.";
   if (!user) return;
   if (!force && busy()) return;
   rowsEl.replaceChildren();
@@ -294,22 +661,20 @@ function render(force) {
   placeRows(orders.get("") || [], 0, false);
   function walk(parentId, depth, collapsed) {
     for (const group of byParent.get(parentId) || []) {
+      if (query && !ordersInSubtree(rows, groups, group.id).length) continue;
       const header = renderGroup(group, depth, rows, byParent);
       if (collapsed) header.classList.add("is-collapsed");
       rowsEl.appendChild(header);
-      const hideChildren = collapsed || folded.has(group.id);
+      const hideChildren = !query && (collapsed || folded.has(group.id));
       placeRows(orders.get(group.id) || [], depth + 1, hideChildren);
       walk(group.id, depth + 1, hideChildren);
     }
   }
   walk("", 0);
   if (state.focusGroup) {
-    const input = rowsEl.querySelector(`[data-group="${CSS.escape(state.focusGroup)}"]`);
+    const id = state.focusGroup;
     state.focusGroup = "";
-    if (input) {
-      input.focus();
-      input.select();
-    }
+    startRename(id);
   }
 }
 
@@ -354,35 +719,44 @@ function renderGroup(group, depth, rows, byParent) {
   const tally = document.createElement("span");
   tally.className = "group-count";
   tally.textContent = `(${countFormat.format(ordersInSubtree(rows, groups, group.id).length)})`;
-  const input = document.createElement("input");
-  input.className = "group-name";
-  input.value = group.name;
-  input.setAttribute("aria-label", "Название группы");
-  input.dataset.group = group.id;
-  input.addEventListener("change", () => {
-    const title = input.value.trim();
-    if (!title || title === group.name) {
-      input.value = group.name;
-      return;
-    }
-    renameGroup(group.id, title);
-  });
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") input.blur();
-    if (event.key === "Escape") {
-      input.value = group.name;
-      input.blur();
-    }
-  });
-  const nested = glyphButton("Подгруппа", plusIcon(), () => createGroup(group.id));
-  const remove = glyphButton("Удалить", crossIcon(), () => deleteGroup(group.id));
-  line.append(tally, input);
+  line.appendChild(tally);
+  if (renamingId === group.id) {
+    const input = document.createElement("input");
+    input.className = "group-name";
+    input.value = group.name;
+    input.setAttribute("aria-label", "Название группы");
+    input.dataset.rename = group.id;
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        commitRename();
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        cancelRename();
+      }
+    });
+    line.appendChild(input);
+  } else {
+    const title = document.createElement("span");
+    title.className = "group-title";
+    title.textContent = group.name;
+    line.appendChild(title);
+  }
   name.appendChild(line);
   const tools = document.createElement("td");
   tools.className = "actions";
   const box = document.createElement("span");
   box.className = "row-actions";
-  box.append(nested, remove);
+  if (renamingId === group.id) {
+    const save = glyphButton("Сохранить название", checkIcon(), () => commitRename());
+    box.appendChild(save);
+  } else {
+    const pencil = glyphButton("Переименовать", pencilIcon(), () => startRename(group.id));
+    const nested = glyphButton("Подгруппа", plusIcon(), () => createGroup(group.id));
+    const remove = glyphButton("Удалить", crossIcon(), () => deleteGroup(group.id));
+    box.append(pencil, nested, remove);
+  }
   tools.appendChild(box);
   const covered = ordersInSubtree(rows, groups, group.id);
   tr.append(name, tools, blank(), blank(), strategyCell(group.id, group.name, covered, childrenOf(groups, group.id).length > 0));
@@ -411,6 +785,14 @@ function glyphButton(label, svg, onClick) {
 
 function plusIcon() {
   return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+}
+
+function pencilIcon() {
+  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.5 2.7a1.4 1.4 0 0 1 2 2L6.4 11.8 3.6 12.4l.6-2.8L11.5 2.7Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+}
+
+function checkIcon() {
+  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 }
 
 function crossIcon() {
@@ -700,13 +1082,15 @@ function renderRow(row, depth, edge) {
   link.href = row.slug ? `https://warframe.market/items/${row.slug}` : "#";
   link.target = "_blank";
   link.rel = "noopener";
-  link.textContent = row.name;
+  link.textContent = displayName(row);
   if (row.thumb) {
     const img = document.createElement("img");
     img.className = "item-thumb";
     img.src = row.thumb;
     img.alt = "";
     img.draggable = false;
+    img.loading = "lazy";
+    img.decoding = "async";
     wrap.appendChild(img);
   }
   wrap.appendChild(link);
@@ -719,7 +1103,11 @@ function renderRow(row, depth, edge) {
   if (!row.visible) {
     const hidden = document.createElement("span");
     hidden.className = "rank";
-    hidden.textContent = "скрыт";
+    hidden.textContent = row.held === "price"
+      ? "скрыт, ждёт цену"
+      : row.held === "presence"
+        ? "скрыт, ждёт сеть"
+        : "скрыт";
     wrap.appendChild(hidden);
   }
   name.appendChild(wrap);
@@ -849,9 +1237,9 @@ function showEditError(text) {
 
 async function saveEdit() {
   const auto = editAuto.checked;
-  const price = auto ? 9999 : countInput(editPrice.value, 1);
+  const price = auto ? null : countInput(editPrice.value, 1);
   const quantity = countInput(editQuantity.value, 1);
-  if (price == null || quantity == null) {
+  if ((!auto && price == null) || quantity == null) {
     showEditError("Цена и количество — целые числа от 1.");
     return;
   }

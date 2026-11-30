@@ -6,7 +6,7 @@
   <title>Портфель — Ninja Market</title>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body data-warm>
   <header class="top">
     <div class="brand">
       <a class="logo" href="/home">Ninja Market</a>
@@ -19,21 +19,28 @@
             <p><strong>Быстрая</strong>Цена третьего онлайн-продавца. Если ордер уже в топ-3, его не трогаем. При объёме около 60 в сутки из топ-3 купят примерно за 5 минут.</p>
             <p><strong>Сбалансированная</strong>Компромисс между сроком продажи и выгодой. Цена — суточная средневзвешенная того же ранга: столько за предмет платили в закрытых сделках. Один дешёвый продавец остаётся в стороне. Молниеносная и быстрая держат низ стакана. Если за 90 дней был обвал, вместо суточной берёт уровень до него. Несколько обвалов — участок между последним и предыдущим.</p>
             <p><strong>Обвал</strong>Медиана падает примерно на пятую часть или сильнее, и следующая неделя остаётся внизу. Один дешёвый день, после которого цена возвращается, не считается.</p>
-            <p class="help-note">Свои ордера в сравнении не участвуют. Если онлайн-цена ниже половины средневзвешенной за 90 дней, ордер замирает: цену не меняем. Пока автоследование выключено, цены не считаются и на маркете не меняются.</p>
+            <p><strong>Скрытые</strong>Связанный мод со стратегией и ордер, которому только что включили стратегию, скрыты, пока цена не посчитана. Ручная цена при создании не прячется. Пока статус «не в сети», цены не меняются. При выходе из офлайна скрытие и пересчёт бывают только если автоследование включено: видимые ордера сначала прячутся, ручные потом открываются со своей ценой, а со стратегией — после расчёта, по одному. Если автоследование выключено, смена статуса ордера не трогает.</p>
+            <p class="help-note">Свои ордера в сравнении не участвуют. Если онлайн-цена ниже половины средневзвешенной за 90 дней, ордер замирает: цену не меняем и скрытый не открываем. Пока автоследование выключено, уже видимые цены не двигаются.</p>
           </span>
         </span>
       </h1>
     </div>
   </header>
-  <section class="panel">
+  <section class="panel trade-panel">
     <div class="controls">
-      <button type="button" id="enabled" class="switch" aria-pressed="false">
-        <span class="switch-label">Автоследование стратегии</span>
-        <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-      </button>
-      <button type="button" id="new-group" class="chip">Новая группа</button>
-      <label class="volume">Минимум<input id="floor" type="number" min="1" step="1" value="4"></label>
+      <button type="button" id="new-order" class="refresh trade-new">Добавить ордер</button>
+      <div class="field-group" role="group" aria-label="Поиск по названию предмета">
+        <input id="search" type="search" placeholder="Поиск по названию" autocomplete="off" aria-label="Поиск по названию предмета">
+        <span class="lang-divider" aria-hidden="true"></span>
+        <button type="button" id="name-lang" class="lang-toggle" title="Язык названий предметов" aria-label="Язык названий предметов">
+          <span class="lang-thumb" aria-hidden="true"></span><span data-lang="ru">RU</span><span data-lang="en">EN</span>
+        </button>
+      </div>
       <p id="status" class="status">Загрузка…</p>
+      <div id="reprice" class="reprice" hidden>
+        <div class="reprice-track"><div id="reprice-fill" class="reprice-fill"></div></div>
+        <span id="reprice-note" class="hint"></span>
+      </div>
     </div>
     <p id="error" class="error" hidden></p>
     <p id="gate" class="hint" hidden>Нужен вход. Гостю свои ордера недоступны.</p>
@@ -42,7 +49,7 @@
     <table>
       <thead>
         <tr>
-          <th>Название</th>
+          <th>Название<button type="button" id="new-group" class="head-add" title="Новая группа верхнего уровня" aria-label="Новая группа верхнего уровня">+</button></th>
           <th class="actions"></th>
           <th>Цена</th>
           <th>Количество</th>
@@ -52,6 +59,39 @@
       <tbody id="rows"></tbody>
     </table>
     <p id="empty" class="empty" hidden>Ордеров продажи нет.</p>
+  </div>
+  <div id="new-order-modal" class="modal" hidden>
+    <form class="modal-card create-dialog trade-create-dialog" id="new-order-form" role="dialog" aria-modal="true" aria-labelledby="new-order-title">
+      <button type="button" id="new-order-close" class="chip modal-close" aria-label="Закрыть">×</button>
+      <h2 id="new-order-title">Новый ордер продажи</h2>
+      <label class="create-field" for="new-item">Предмет
+        <span class="autocomplete">
+          <input id="new-item" autocomplete="off" placeholder="Начните вводить название" required>
+          <span id="new-item-list" class="autocomplete-list" hidden></span>
+        </span>
+      </label>
+      <div class="create-numbers">
+        <label>Цена за единицу<input id="new-price" type="number" min="1" step="1" value="1" required></label>
+        <label>Количество<input id="new-quantity" type="number" min="1" step="1" value="1" required></label>
+        <label>За одну сделку<input id="new-per-trade" type="number" min="1" step="1" value="1" required></label>
+        <label id="new-rank-label" hidden>Ранг<input id="new-rank" type="number" min="0" step="1" value="0"></label>
+        <label id="new-subtype-label" hidden>Вариант<select id="new-subtype"></select></label>
+      </div>
+      <div id="new-stars" class="create-numbers" hidden>
+        <label>Циановые звёзды<input id="new-cyan" type="number" min="0" max="3" step="1" value="0"></label>
+        <label>Янтарные звёзды<input id="new-amber" type="number" min="0" max="2" step="1" value="0"></label>
+      </div>
+      <div class="create-numbers trade-create-selects">
+        <label>Стратегия<select id="new-strategy"></select></label>
+        <label>Группа<select id="new-group-id"><option value="">Вне групп</option></select></label>
+      </div>
+      <p id="new-auto-hint" class="hint" hidden>Ордер будет скрыт до автоматического расчёта цены.</p>
+      <p id="new-order-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="new-order-cancel" class="chip">Отмена</button>
+        <button type="submit" id="new-order-submit" class="refresh" disabled>Создать</button>
+      </div>
+    </form>
   </div>
   <div id="edit" class="modal" hidden>
     <form class="modal-card edit-card" id="edit-form">

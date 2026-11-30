@@ -15,9 +15,11 @@
         <span class="help">
           <button type="button" class="help-mark" aria-label="Как ищутся пары" aria-describedby="flip-help">?</button>
           <span class="help-tip" id="flip-help" role="tooltip">
-            <p><strong>Пара</strong>На предмет одна: самая выгодная заявка на покупку и одна сделка на 6 штук из одного ордера продажи. Если в заявке больше, лишнее в профит не входит. Мистики не ищем.</p>
-            <p><strong>Совпадение</strong>У мода в пару попадают только ордера того же ранга. У скульптуры пустая и со звёздами считаются отдельно.</p>
-            <p class="help-note">Пока этот экран открыт, найденные пары проверяются заново. Часы — стоит в очереди, кружок — идёт запрос.</p>
+            <p><strong>Пара</strong>На предмет одна: самая выгодная заявка на покупку и один трейд у одного продавца. Количество берём максимальное, которое позволяют обе стороны (до 6 штук за трейд): покупатель одного экземпляра — тоже находка. Если в заявке больше, лишнее в профит не входит. Мистики не ищем.</p>
+            <p><strong>Карточка</strong>Левая половина — у кого покупаем, правая — кому продаём. Кнопка с письмом копирует сообщение для чата игры. Клик по карточке открывает сделку целиком.</p>
+            <p><strong>Проверить</strong>В попапе перезапрашивает ордера предмета: умершая половина засеряется, новый профит подсвечивается, если он изменился.</p>
+            <p><strong>Скрыть</strong>Пара пропадает до конца сессии, но не дольше часа. Внизу списка можно вернуть скрытые.</p>
+            <p><strong>Совпадение</strong>У мода в пару попадают только ордера того же ранга. У скульптуры пустая и со звёздами считаются отдельно. Пока экран открыт, пары перепроверяются в фоне; метка «проверяется» — по предмету прямо сейчас идёт запрос.</p>
           </span>
         </span>
       </h1>
@@ -25,26 +27,43 @@
   </header>
   <section class="panel">
     <div class="controls">
-      <button type="button" id="enabled" class="chip" aria-pressed="false">Поиск выключен</button>
-      <label class="volume">Профит от<input id="min-profit" type="number" min="0" step="1" value="8"></label>
-      <label class="check"><input id="notify" type="checkbox"> Уведомлять</label>
-      <label class="volume" id="notify-wrap" hidden>Порог уведомлений<input id="notify-min" type="number" min="0" step="1" value="8"></label>
       <p id="status" class="status">Загрузка…</p>
     </div>
     <p id="error" class="error" hidden></p>
   </section>
-  <div class="table-wrap fit">
-    <table>
-      <thead>
-        <tr>
-          <th>Название</th>
-          <th><button type="button" data-sort="profit" class="is-sorted">Профит</button></th>
-          <th><button type="button" data-sort="found">Нашли</button></th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
+  <div class="vos-wrap">
+    <div id="grid" class="vos-grid"></div>
     <p id="empty" class="empty" hidden>Подходящих пар нет.</p>
+    <p id="hidden-bar" class="hidden-bar" hidden>
+      Скрыто: <span id="hidden-count">0</span> · <button type="button" id="hidden-reset" class="text-button">показать</button>
+    </p>
+  </div>
+  <div id="deal" class="modal" hidden>
+    <div class="modal-card flip-deal" role="dialog" aria-modal="true" aria-labelledby="deal-name">
+      <h2 id="deal-name"></h2>
+      <p id="deal-variant" class="hint"></p>
+      <p id="deal-profit" class="flip-profit"></p>
+      <p id="deal-change" class="flip-change" hidden></p>
+      <div class="flip-sides">
+        <section class="flip-side" id="deal-buy-side">
+          <h3>Покупаем</h3>
+          <p id="deal-buy-text"></p>
+          <button type="button" id="deal-buy-copy" class="refresh">Скопировать сообщение продавцу</button>
+        </section>
+        <section class="flip-side" id="deal-sell-side">
+          <h3>Продаём</h3>
+          <p id="deal-sell-text"></p>
+          <button type="button" id="deal-sell-copy" class="refresh">Скопировать сообщение покупателю</button>
+        </section>
+      </div>
+      <p id="deal-note" class="hint" hidden></p>
+      <p id="deal-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="deal-hide" class="chip is-danger">Скрыть</button>
+        <button type="button" id="deal-check" class="chip">Проверить</button>
+        <button type="button" id="deal-close" class="refresh">Закрыть</button>
+      </div>
+    </div>
   </div>
   <script src="/shell.js"></script>
   <script src="/flip.js"></script>

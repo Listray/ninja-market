@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ducats import board, refresh
 from flip import FlipScanner
 from inbox import Inbox
-from market import MarketClient, MarketError, set_lane, SCHEDULER
+from market import MarketAuthError, MarketClient, MarketError, set_auth_error_handler, set_lane, SCHEDULER
 from orders import OrderScanner
 from session import Sessions
 from store import Store
@@ -100,6 +100,18 @@ vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
 
 
+def _expire_market_token(token: str) -> None:
+    sessions.drop_token(token)
+    with profile_lock:
+        profile_cache.pop(token, None)
+    remaining = sessions.any_token()
+    trade.set_token(remaining)
+    rivens.set_token(remaining or "")
+
+
+set_auth_error_handler(_expire_market_token)
+
+
 def view() -> dict:
     payload = board(store)
     quotes = store.live_quotes()
@@ -134,11 +146,27 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:
+        try:
+            self._do_GET()
+        except MarketAuthError:
+            self._send_json({"error": "Сессия маркета истекла, войдите снова", "expired": True}, status=401, clear=True)
+
+    def _do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/desktop/resume":
             remembered = store.remembered_sessions()
             session = sessions.get(remembered[0]["id"]) if remembered else None
             if session and session.get("kind") == "user" and session.get("token"):
+                try:
+                    me = client.me(session["token"])
+                except MarketAuthError:
+                    self._redirect("/login?expired=1", clear=True)
+                    return
+                except MarketError:
+                    self._redirect("/home", session_id=remembered[0]["id"])
+                    return
+                with profile_lock:
+                    profile_cache[session["token"]] = (time.monotonic(), dict(me))
                 self._redirect("/home", session_id=remembered[0]["id"])
             else:
                 self._redirect("/login")
@@ -149,11 +177,19 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             session = self._session()
             if session is None:
-                self._send_json({"error": "Нужен вход"}, status=401)
+                expired = sessions.is_expired(self._cookie("nm_session"))
+                self._send_json(
+                    {"error": "Сессия маркета истекла, войдите снова" if expired else "Нужен вход", "expired": expired},
+                    status=401,
+                    clear=expired,
+                )
                 return
             self._send_json(self._profile(session))
             return
         if path == "/api/notifications":
+            if sessions.is_expired(self._cookie("nm_session")):
+                self._send_json({"error": "Сессия маркета истекла, войдите снова", "expired": True}, status=401, clear=True)
+                return
             self._send_json({"items": inbox.list()})
             return
         if path == "/api/board":
@@ -236,6 +272,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send_file(static[0], static[1])
 
     def do_POST(self) -> None:
+        try:
+            self._do_POST()
+        except MarketAuthError:
+            self._send_json({"error": "Сессия маркета истекла, войдите снова", "expired": True}, status=401, clear=True)
+
+    def _do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         payload = self._read_json()
         if path == "/api/login":
@@ -372,6 +414,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(trade.link_max(str(payload.get("id") or "")))
+            return
+        if path == "/api/trade/link-suggestion":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(
+                trade.resolve_link_suggestion(
+                    str(payload.get("id") or ""),
+                    bool(payload.get("accept")),
+                )
+            )
             return
         if path == "/api/trade/create":
             if not self._user():
@@ -552,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
             return public
         try:
             me = self._me_cached(session["token"])
+        except MarketAuthError:
+            raise
         except MarketError as exc:
             public["error"] = str(exc)
             return public
@@ -637,6 +692,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             client.set_status(session["token"], status)
+        except MarketAuthError:
+            raise
         except MarketError as exc:
             self._send_json({"error": str(exc)}, status=502)
             return
@@ -680,10 +737,12 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def _redirect(self, location: str, session_id: str | None = None) -> None:
+    def _redirect(self, location: str, session_id: str | None = None, clear: bool = False) -> None:
         self.send_response(302)
         self.send_header("Location", location)
-        if session_id:
+        if clear:
+            self.send_header("Set-Cookie", "nm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+        elif session_id:
             self.send_header(
                 "Set-Cookie",
                 f"nm_session={session_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
@@ -700,11 +759,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        if content_type.startswith("text/html"):
-            self.send_header("Cache-Control", "no-store")
-        else:
-            # Статика (js/css/картинки): кэшируем сутки — не перекачиваем при каждой навигации.
-            self.send_header("Cache-Control", "public, max-age=86400")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self._write(body)
 

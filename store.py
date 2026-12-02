@@ -81,6 +81,11 @@ class Store:
                 low_id TEXT PRIMARY KEY,
                 high_id TEXT NOT NULL UNIQUE
             );
+            CREATE TABLE IF NOT EXISTS trade_link_rejections (
+                low_id TEXT NOT NULL,
+                high_id TEXT NOT NULL,
+                PRIMARY KEY (low_id, high_id)
+            );
             CREATE TABLE IF NOT EXISTS trade_held (
                 order_id TEXT PRIMARY KEY,
                 reason TEXT NOT NULL
@@ -448,6 +453,25 @@ class Store:
             )
             self._con.execute(
                 "INSERT INTO trade_links (low_id, high_id) VALUES (?, ?)",
+                (low_id, high_id),
+            )
+            self._con.execute(
+                "DELETE FROM trade_link_rejections WHERE low_id = ? AND high_id = ?",
+                (low_id, high_id),
+            )
+            self._con.commit()
+
+    def trade_link_rejections(self) -> set[tuple[str, str]]:
+        with self._lock:
+            rows = self._con.execute("SELECT low_id, high_id FROM trade_link_rejections")
+            return {(row["low_id"], row["high_id"]) for row in rows}
+
+    def reject_trade_link(self, low_id: str, high_id: str) -> None:
+        if not low_id or not high_id or low_id == high_id:
+            return
+        with self._lock:
+            self._con.execute(
+                "INSERT OR IGNORE INTO trade_link_rejections (low_id, high_id) VALUES (?, ?)",
                 (low_id, high_id),
             )
             self._con.commit()

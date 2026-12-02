@@ -162,9 +162,9 @@ function renderCard(pair, checking) {
   const sides = document.createElement("div");
   sides.className = "flip-mini";
   const buy = document.createElement("span");
-  buy.textContent = `купить у ${fill.name} · ${countFormat.format(pair.quantity)} шт × ${countFormat.format(fill.price)} п`;
+  buy.textContent = `купить у ${fill.name} · ${countFormat.format(pair.quantity)} шт за ${countFormat.format(fill.price)} п`;
   const sell = document.createElement("span");
-  sell.textContent = `продать ${pair.buyer} · ${countFormat.format(pair.quantity)} шт × ${countFormat.format(pair.buyerPrice)} п`;
+  sell.textContent = `продать ${pair.buyer} · ${countFormat.format(pair.quantity)} шт за ${countFormat.format(pair.buyerPrice)} п`;
   sides.append(buy, sell);
 
   const open = () => openDeal(pair);
@@ -193,6 +193,7 @@ function buyMessage(pair) {
     nameEn: pair.nameEn,
     quantity: pair.quantity,
     price: fill.price,
+    totalPrice: fill.price,
     side: "buy",
   });
 }
@@ -204,6 +205,7 @@ function sellMessage(pair) {
     nameEn: pair.nameEn,
     quantity: pair.quantity,
     price: pair.buyerPrice,
+    totalPrice: pair.buyerPrice,
     side: "sell",
   });
 }
@@ -287,11 +289,9 @@ function paintDeal() {
   dealProfitEl.textContent = `Профит: +${countFormat.format(pair.profit)} платины`;
   const fill = pair.fills && pair.fills[0] ? pair.fills[0] : { name: "?", price: 0 };
   dealBuyTextEl.textContent =
-    `${fill.name}: ${countFormat.format(pair.quantity)} шт × ${countFormat.format(fill.price)} п = ` +
-    `${countFormat.format(pair.cost)} п`;
+    `${fill.name}: ${countFormat.format(pair.quantity)} шт за ${countFormat.format(pair.cost)} п за трейд`;
   dealSellTextEl.textContent =
-    `${pair.buyer}: ${countFormat.format(pair.quantity)} шт × ${countFormat.format(pair.buyerPrice)} п = ` +
-    `${countFormat.format(pair.quantity * pair.buyerPrice)} п`;
+    `${pair.buyer}: ${countFormat.format(pair.quantity)} шт за ${countFormat.format(pair.buyerPrice)} п за трейд`;
   dealBuySideEl.classList.toggle("is-dead", !deal.alive.buy);
   dealSellSideEl.classList.toggle("is-dead", !deal.alive.sell);
   dealBuyCopyEl.disabled = !deal.alive.buy;

@@ -1,3 +1,18 @@
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (...args) => {
+  const response = await nativeFetch(...args);
+  if (response.status === 401 && location.pathname !== "/login") {
+    let payload = null;
+    try {
+      payload = await response.clone().json();
+    } catch (error) {
+      return response;
+    }
+    if (payload.expired) location.replace("/login?expired=1");
+  }
+  return response;
+};
+
 const dock = document.createElement("div");
 dock.className = "dock";
 dock.innerHTML = `
@@ -199,10 +214,45 @@ function renderControls(data) {
   for (const column of columns) controlsListEl.appendChild(column);
 }
 
-toastEl.addEventListener("click", () => openItem(shownToast));
+function isLinkSuggestion(item) {
+  return item.action?.type === "trade-link";
+}
+
+function notificationActions(item) {
+  const actions = document.createElement("div");
+  actions.className = "note-actions";
+  for (const [decision, text, label] of [["accept", "✓", "Связать ордера"], ["reject", "×", "Отклонить предложение"]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `note-decision is-${decision}`;
+    button.dataset.id = item.id;
+    button.dataset.decision = decision;
+    button.textContent = text;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    actions.appendChild(button);
+  }
+  return actions;
+}
+
+toastEl.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-decision]");
+  if (button) {
+    event.stopPropagation();
+    resolveItem(button.dataset.id, button.dataset.decision === "accept");
+  } else {
+    openItem(shownToast);
+  }
+});
 listEl.addEventListener("click", (event) => {
   const button = event.target.closest("[data-id]");
-  if (button) openItem(button.dataset.id);
+  if (!button) return;
+  if (button.dataset.decision) {
+    event.stopPropagation();
+    resolveItem(button.dataset.id, button.dataset.decision === "accept");
+  } else {
+    openItem(button.dataset.id);
+  }
 });
 
 async function refreshInbox() {
@@ -234,8 +284,9 @@ function renderList() {
     return;
   }
   for (const item of items) {
-    const button = document.createElement("button");
-    button.type = "button";
+    const actionable = isLinkSuggestion(item);
+    const button = document.createElement(actionable ? "div" : "button");
+    if (!actionable) button.type = "button";
     button.dataset.id = item.id;
     button.className = item.read ? "note is-read" : "note";
     const title = document.createElement("strong");
@@ -243,6 +294,7 @@ function renderList() {
     const body = document.createElement("span");
     body.textContent = item.body;
     button.append(title, body);
+    if (actionable) button.appendChild(notificationActions(item));
     listEl.appendChild(button);
   }
 }
@@ -266,6 +318,7 @@ function present(item) {
   const body = document.createElement("span");
   body.textContent = item.body;
   toastEl.append(title, body);
+  if (isLinkSuggestion(item)) toastEl.appendChild(notificationActions(item));
   shownToast = item.id;
   toastTimer = window.setTimeout(() => sinkToast(), 6000);
 }
@@ -278,6 +331,27 @@ function sinkToast() {
     toastEl.classList.remove("is-sinking");
     shownToast = "";
   }, 280);
+}
+
+async function resolveItem(id, accept) {
+  const buttons = dock.querySelectorAll(`[data-id="${id}"][data-decision]`);
+  for (const button of buttons) button.disabled = true;
+  try {
+    const response = await fetch("/api/trade/link-suggestion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, accept }),
+    });
+    const payload = await response.json();
+    if (!response.ok || !payload.ok) throw new Error(payload.error || "Не удалось обработать предложение");
+    items = payload.items || [];
+    badgeEl.hidden = !items.some((item) => !item.read);
+    renderList();
+    if (shownToast === id) sinkToast();
+  } catch (error) {
+    for (const button of buttons) button.disabled = false;
+    showToast({ id: `link-error-${Date.now()}`, title: "Ошибка линковки", body: error.message });
+  }
 }
 
 async function markAllRead() {
@@ -337,10 +411,10 @@ window.clearSkeletons = function (root) {
   root.querySelectorAll(".skel-row, .skel-card").forEach((node) => node.remove());
 };
 
-window.whisperText = function ({ seller, name, nameEn = "", rank = null, quantity = 1, price, side = "buy" }) {
+window.whisperText = function ({ seller, name, nameEn = "", rank = null, quantity = 1, price, totalPrice = null, side = "buy" }) {
   if (!seller || !name || !Number.isFinite(price)) return "";
   const tradeName = nameEn || name;
-  const total = Math.round(price * Math.max(1, quantity || 1));
+  const total = Number.isFinite(totalPrice) ? Math.round(totalPrice) : Math.round(price * Math.max(1, quantity || 1));
   const label = rank == null ? tradeName : `${tradeName} (rank ${rank})`;
   const qty = quantity > 1 ? ` (x${quantity})` : "";
   const action = side === "sell" ? "sell" : "buy";

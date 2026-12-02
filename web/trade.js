@@ -37,6 +37,7 @@ const newItemEl = document.querySelector("#new-item");
 const newItemList = document.querySelector("#new-item-list");
 const newPriceEl = document.querySelector("#new-price");
 const newQuantityEl = document.querySelector("#new-quantity");
+const newPerTradeLabel = document.querySelector("#new-per-trade-label");
 const newPerTradeEl = document.querySelector("#new-per-trade");
 const newRankLabel = document.querySelector("#new-rank-label");
 const newRankEl = document.querySelector("#new-rank");
@@ -284,6 +285,8 @@ function paintNewItemFields() {
   if (ranked) {
     newRankEl.max = String(item.maxRank);
   }
+  newPerTradeLabel.hidden = !item?.perTradeAllowed;
+  newPerTradeEl.required = !!item?.perTradeAllowed;
   const subtypes = item?.subtypes || [];
   newSubtypeLabel.hidden = subtypes.length === 0;
   newSubtypeEl.replaceChildren();
@@ -433,12 +436,12 @@ async function createOrder(event) {
   const strategy = newStrategyEl.value;
   const price = strategy === "manual" ? countInput(newPriceEl.value, 1) : null;
   const quantity = countInput(newQuantityEl.value, 1);
-  const perTrade = countInput(newPerTradeEl.value, 1);
+  const perTrade = item.perTradeAllowed ? countInput(newPerTradeEl.value, 1) : null;
   if ((strategy === "manual" && price == null) || quantity == null) {
     showNewOrderError("Цена и количество — целые числа от 1.");
     return;
   }
-  if (perTrade == null || perTrade > quantity) {
+  if (item.perTradeAllowed && (perTrade == null || perTrade > quantity)) {
     showNewOrderError("За одну сделку — целое число от 1 до общего количества.");
     return;
   }
@@ -446,10 +449,10 @@ async function createOrder(event) {
     itemId: item.id,
     price,
     quantity,
-    perTrade,
     strategy,
     groupId: newGroupIdEl.value,
   };
+  if (item.perTradeAllowed) body.perTrade = perTrade;
   if (Number.isInteger(item.maxRank)) {
     const rank = countInput(newRankEl.value, 0);
     if (rank == null || rank > item.maxRank) {

@@ -18,9 +18,7 @@ RECHECK_SECONDS = 120
 PRIME_LIMIT = 50
 # Потолок предметов в одном трейде по правилам игры.
 PER_TRADE_CAP = 6
-# Сколько самых дешёвых продавцов перебираем для каждого покупателя:
-# количество в сделке зависит от пары, поэтому минимальной цены за штуку
-# недостаточно — дешевле одна штука, но выгоднее партия у более дорогого.
+# Запас продавцов нужен, если самый дешёвый ордер принадлежит самому покупателю.
 SELLER_CANDIDATES = 5
 # Скрытая пара не показывается до конца сессии, но не дольше этого таймаута.
 HIDE_TTL_SECONDS = 3600
@@ -30,7 +28,7 @@ HOLD_SECONDS = 900
 # Мистики (arcane_enhancement) и моды разлома в этот список не входят.
 SKIP_TAGS = {"arcane_enhancement", "riven", "riven_mod", "veiled_riven"}
 CATALOG_REV = "3"
-RULES_REV = "5"
+RULES_REV = "6"
 
 
 def find_pairs(orders: list[dict], slug: str, name: str, name_en: str = "") -> list[dict]:
@@ -76,18 +74,21 @@ def find_pairs(orders: list[dict], slug: str, name: str, name_en: str = "") -> l
 
 def _pair_for_buy(buy: dict, sells: list[dict], slug: str, name: str, name_en: str, variant: str) -> dict | None:
     # Сделка одна: один трейд с продавцом и один с покупателем.
-    # Количество — пересечение ограничений обеих сторон; перебираем несколько
-    # самых дешёвых продавцов, потому что максимум профита даёт не всегда
-    # самая низкая цена за штуку, а цена вместе с доступным количеством.
+    # Размеры лотов должны совпадать, а platinum указывает цену всего лота.
     best: dict | None = None
     for sell in sells[:SELLER_CANDIDATES]:
         if sell["userId"] == buy["userId"] or sell["price"] >= buy["price"]:
             continue
-        quantity = min(buy["quantity"], buy["perTrade"], sell["quantity"], sell["perTrade"], PER_TRADE_CAP)
-        if quantity < 1:
+        quantity = buy["perTrade"]
+        if (
+            sell["perTrade"] != quantity
+            or quantity > PER_TRADE_CAP
+            or buy["quantity"] < quantity
+            or sell["quantity"] < quantity
+        ):
             continue
-        cost = quantity * sell["price"]
-        revenue = quantity * buy["price"]
+        cost = sell["price"]
+        revenue = buy["price"]
         pair = {
             "id": f"{slug}|{variant}|{buy['id']}",
             "name": name,

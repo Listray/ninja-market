@@ -1002,6 +1002,30 @@ body { padding-bottom: 72px; }
   gap: 2px;
 }
 .note.is-read { color: var(--muted); }
+.note-actions {
+  display: flex;
+  align-self: flex-end;
+  gap: 8px;
+  margin-top: 5px;
+}
+.note-decision {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--chip);
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.note-decision.is-accept { color: var(--up); }
+.note-decision.is-reject { color: var(--down); }
+.note-decision:hover { border-color: currentColor; background: var(--panel); }
+.note-decision:disabled { opacity: 0.5; cursor: default; }
 .mark {
   width: 18px;
   height: 18px;
@@ -1192,9 +1216,30 @@ button.riven-card {
 .create-value:focus-within { border-color: var(--accent); }
 .create-value input { width: 100%; min-width: 0; padding: 8px 0; background: transparent; border: 0; outline: 0; }
 .create-unit { color: var(--muted); flex: 0 0 auto; }
-.create-numbers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+.create-modifier { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 12px; align-items: end; margin-bottom: 16px; }
+.create-modifier .create-field { margin-bottom: 0; }
+.create-numbers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
 .create-numbers label { display: grid; gap: 7px; color: var(--muted); }
 .create-numbers input, .create-numbers select { width: 100%; }
+.create-polarity-field { display: grid; gap: 7px; color: var(--muted); }
+.create-polarity-select { position: relative; min-width: 0; }
+.create-polarity-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.create-polarity-button:focus { border-color: var(--accent); outline: none; }
+.create-polarity-button img, .polarity-option img { width: 20px; height: 20px; flex: 0 0 auto; }
+.polarity-list { width: 100%; }
+.polarity-option { display: flex; align-items: center; gap: 8px; width: 100%; }
 .create-price { grid-template-columns: 120px minmax(0, 1fr); align-items: center; }
 .create-price-controls { display: flex; align-items: center; gap: 10px; }
 .create-price .create-value { width: min(180px, 100%); }
@@ -1239,8 +1284,7 @@ button.riven-card {
 }
 
 @media (max-width: 480px) {
-  .create-stat { grid-template-columns: 1fr; }
-  .create-price { grid-template-columns: 1fr; }
+  .create-stat, .create-modifier, .create-price { grid-template-columns: 1fr; }
 }
 
 tr.is-group { cursor: pointer; }
@@ -1769,7 +1813,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   font-size: 13px;
 }
 
-.flip-deal { width: min(560px, 94vw); }
+.flip-deal { width: min(560px, 94vw); max-height: 94vh; overflow-y: auto; }
 #deal.is-closing { pointer-events: none; }
 
 .flip-profit {
@@ -1790,12 +1834,13 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 
 .flip-sides {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
   margin: 10px 0;
 }
 
 .flip-side {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1813,7 +1858,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   letter-spacing: 0.04em;
 }
 
-.flip-side p { margin: 0; line-height: 1.4; }
+.flip-side p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
 
 /* Половина сделки, по которой ордер умер: временно неактивна. */
 .flip-side.is-dead {
@@ -1823,7 +1868,18 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 
 .flip-side.is-dead h3::after { content: " · недоступно"; color: #e06a6a; }
 
-.flip-side .refresh { align-self: flex-start; width: 100%; min-height: 38px; white-space: nowrap; }
+.flip-side .refresh {
+  align-self: stretch;
+  flex: 1 0 auto;
+  width: 100%;
+  min-height: 44px;
+  margin-top: auto;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: normal;
+}
 .flip-side .refresh.is-copied { background: var(--up); border-color: var(--up); }
 
 @media (max-width: 640px) {

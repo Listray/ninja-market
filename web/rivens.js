@@ -21,6 +21,8 @@ const createWeaponEl = document.querySelector("#create-weapon");
 const createWeaponsEl = document.querySelector("#create-weapons");
 const createNameEl = document.querySelector("#create-name");
 const createPolarityEl = document.querySelector("#create-polarity");
+const createPolarityButtonEl = document.querySelector("#create-polarity-button");
+const createPolarityListEl = document.querySelector("#create-polarity-list");
 const createErrorEl = document.querySelector("#create-error");
 const createSubmitEl = document.querySelector("#create-submit");
 const createQuoteEl = document.querySelector("#create-quote");
@@ -28,6 +30,15 @@ const createPriceEl = document.querySelector("#create-price");
 const countFormat = new Intl.NumberFormat("ru-RU");
 const RANKS = 8;
 const POLARITIES = new Set(["madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"]);
+const POLARITY_NAMES = {
+  madurai: "Мадурай",
+  naramon: "Нарамон",
+  vazarin: "Вазарин",
+  zenurik: "Зенурик",
+  unairu: "Унайру",
+  penjaga: "Пенджага",
+  umbra: "Умбра",
+};
 
 paintSkeletonCards(boardEl, 6);
 
@@ -488,6 +499,8 @@ async function openCreate() {
   if (creating || !createEl.hidden) return;
   if (!quoteEl.hidden) closeQuote();
   createFormEl.reset();
+  paintCreatePolarity();
+  hideCreatePolarities();
   for (const input of createFormEl.querySelectorAll(".autocomplete > input")) input.dataset.slug = "";
   showCreateError("");
   createSubmitEl.disabled = true;
@@ -551,15 +564,60 @@ function animateCreate(open) {
   };
 }
 
+function polarityIcon(slug) {
+  const icon = document.createElement("img");
+  icon.src = `/polarity/${slug}.svg`;
+  icon.alt = "";
+  return icon;
+}
+
+function polarityLabel(slug) {
+  const label = document.createElement("span");
+  label.textContent = POLARITY_NAMES[slug] || slug;
+  return label;
+}
+
+function paintCreatePolarity() {
+  const slug = POLARITIES.has(createPolarityEl.value) ? createPolarityEl.value : "madurai";
+  createPolarityButtonEl.replaceChildren(polarityIcon(slug), polarityLabel(slug));
+}
+
+function hideCreatePolarities() {
+  createPolarityListEl.hidden = true;
+  createPolarityButtonEl.setAttribute("aria-expanded", "false");
+}
+
+createPolarityButtonEl.addEventListener("click", () => {
+  const opening = createPolarityListEl.hidden;
+  createPolarityListEl.hidden = !opening;
+  createPolarityButtonEl.setAttribute("aria-expanded", String(opening));
+});
+createPolarityButtonEl.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    hideCreatePolarities();
+  }
+});
+
 function fillCreateOptions(options) {
-  createPolarityEl.replaceChildren();
+  createPolarityListEl.replaceChildren();
   for (const slug of options.polarities) {
-    const option = document.createElement("option");
-    option.value = slug;
-    option.textContent = slug;
-    createPolarityEl.appendChild(option);
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "autocomplete-option polarity-option";
+    option.setAttribute("role", "option");
+    option.append(polarityIcon(slug), polarityLabel(slug));
+    option.addEventListener("click", () => {
+      createPolarityEl.value = slug;
+      paintCreatePolarity();
+      hideCreatePolarities();
+      createPolarityButtonEl.focus();
+    });
+    createPolarityListEl.appendChild(option);
   }
   createPolarityEl.value = "madurai";
+  paintCreatePolarity();
+  hideCreatePolarities();
   wireAutocomplete(createWeaponEl, createWeaponsEl,
     () => createOptions.weapons.map((weapon) => ({ value: weapon.slug, label: weapon.name })),
     () => refreshStatOptions());
@@ -753,6 +811,7 @@ function createDraft() {
 newEl.addEventListener("click", openCreate);
 createCancelEl.addEventListener("click", closeCreate);
 createEl.addEventListener("click", (event) => {
+  if (!event.target.closest(".create-polarity-select")) hideCreatePolarities();
   if (!event.target.closest(".autocomplete")) {
     for (const input of createEl.querySelectorAll(".autocomplete > input")) input.autocompleteHide?.();
   }

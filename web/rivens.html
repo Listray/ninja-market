@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Моды разлома — Ninja Market</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=3">
 </head>
 <body data-warm>
   <header class="top">
@@ -80,12 +80,14 @@
           <label>Значение<span class="create-value"><input class="create-stat-value" inputmode="decimal" autocomplete="off"><span class="create-unit"></span></span></label>
         </div>
       </div>
-      <label class="create-field" for="create-name">Название модификатора<select id="create-name" required disabled><option value="">Сначала выберите две характеристики</option></select></label>
+      <div class="create-modifier">
+        <label class="create-field" for="create-name">Название модификатора<select id="create-name" required disabled><option value="">Сначала выберите две характеристики</option></select></label>
+        <div class="create-polarity-field"><span>Полярность</span><div class="create-polarity-select"><button type="button" id="create-polarity-button" class="create-polarity-button" aria-haspopup="listbox" aria-expanded="false"><img src="/polarity/madurai.svg" alt=""><span>Мадурай</span></button><input id="create-polarity" type="hidden" value="madurai"><span id="create-polarity-list" class="autocomplete-list polarity-list" role="listbox" hidden></span></div></div>
+      </div>
       <div class="create-numbers">
         <label>Ур. мастерства<input id="create-mastery" type="number" min="8" max="16" step="1" value="8" required></label>
         <label>Ранг мода<input id="create-rank" type="number" min="0" max="8" step="1" value="0" required></label>
         <label>Рероллы<input id="create-rerolls" type="number" min="0" step="1" value="0" required></label>
-        <label>Полярность<select id="create-polarity" required></select></label>
       </div>
       <div class="create-field create-price">
         <label for="create-price">Цена выкупа</label>
@@ -101,6 +103,6 @@
     </form>
   </div>
   <script src="/shell.js"></script>
-  <script src="/rivens.js"></script>
+  <script src="/rivens.js?v=3"></script>
 </body>
 </html>

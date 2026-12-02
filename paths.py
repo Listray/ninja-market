@@ -14,7 +14,7 @@ def data_root() -> Path:
     override = os.environ.get("NINJA_MARKET_DATA")
     if override:
         root = Path(override).expanduser().resolve()
-    elif getattr(sys, "frozen", False) and os.name == "nt":
+    elif os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         root = base / "Ninja Market"
     else:

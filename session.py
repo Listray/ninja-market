@@ -13,6 +13,7 @@ class Sessions:
         self._store = store
         self._lock = threading.Lock()
         self._memory: dict[str, dict] = {}
+        self._expired: set[str] = set()
         for row in store.remembered_sessions():
             self._memory[row["id"]] = {
                 "kind": "user",
@@ -45,6 +46,27 @@ class Sessions:
         with self._lock:
             self._memory.pop(session_id, None)
         self._store.delete_remembered(session_id)
+
+    def drop_token(self, token: str) -> None:
+        if not token:
+            return
+        with self._lock:
+            session_ids = [
+                session_id
+                for session_id, session in self._memory.items()
+                if session.get("token") == token
+            ]
+        for session_id in session_ids:
+            with self._lock:
+                self._memory.pop(session_id, None)
+                self._expired.add(session_id)
+            self._store.delete_remembered(session_id)
+
+    def is_expired(self, session_id: str | None) -> bool:
+        if not session_id:
+            return False
+        with self._lock:
+            return session_id in self._expired
 
     def any_token(self) -> str | None:
         with self._lock:

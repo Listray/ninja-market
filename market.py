@@ -45,6 +45,18 @@ class MarketError(Exception):
     pass
 
 
+class MarketAuthError(MarketError):
+    pass
+
+
+_auth_error_handler = None
+
+
+def set_auth_error_handler(handler) -> None:
+    global _auth_error_handler
+    _auth_error_handler = handler
+
+
 def _http_error(exc: urllib.error.HTTPError, method: str, url: str, body: dict | None) -> str:
     raw = exc.read().decode("utf-8", errors="replace").strip()
     detail = raw
@@ -500,7 +512,12 @@ class MarketClient:
                         continue
                     message = _http_error(exc, method, url, body)
                     if exc.code == 401:
-                        raise MarketError("Сессия маркета истекла, войдите снова") from exc
+                        if token and _auth_error_handler:
+                            try:
+                                _auth_error_handler(token)
+                            except Exception:
+                                _log.exception("Не удалось сбросить истёкшую сессию")
+                        raise MarketAuthError("Сессия маркета истекла, войдите снова") from exc
                     raise MarketError(message) from exc
                 except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
                     last = exc

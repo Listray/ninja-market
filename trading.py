@@ -298,6 +298,61 @@ def _count(value: object, minimum: int) -> int | None:
     return number
 
 
+def link_candidates(
+    orders: list[dict],
+    cards: dict[str, dict],
+    membership: dict[str, str],
+    links: list[tuple[str, str]],
+    rejected: set[tuple[str, str]],
+) -> list[dict]:
+    linked = {order_id for pair in links for order_id in pair}
+    grouped: dict[tuple[str, int, str], dict[str, list[dict]]] = {}
+    for order in orders:
+        order_id = str(order.get("id") or "")
+        item_id = str(order.get("itemId") or "")
+        rank = order.get("rank")
+        quantity = _whole(order.get("quantity"))
+        card = cards.get(item_id) or {}
+        max_rank = card.get("maxRank")
+        if (
+            not order_id
+            or order_id in linked
+            or order.get("type") != "sell"
+            or not card.get("mod")
+            or not isinstance(max_rank, int)
+            or max_rank <= 0
+            or quantity is None
+            or quantity < 1
+            or rank not in (0, max_rank)
+        ):
+            continue
+        group_id = membership.get(order_id, "")
+        key = (item_id, quantity, group_id)
+        sides = grouped.setdefault(key, {"low": [], "high": []})
+        sides["low" if rank == 0 else "high"].append(order)
+
+    candidates = []
+    for (item_id, quantity, _group_id), sides in grouped.items():
+        if len(sides["low"]) != 1 or len(sides["high"]) != 1:
+            continue
+        low = sides["low"][0]
+        high = sides["high"][0]
+        low_id = str(low["id"])
+        high_id = str(high["id"])
+        if (low_id, high_id) in rejected:
+            continue
+        candidates.append(
+            {
+                "lowId": low_id,
+                "highId": high_id,
+                "name": cards[item_id].get("name") or cards[item_id].get("slug") or item_id,
+                "maxRank": cards[item_id]["maxRank"],
+                "quantity": quantity,
+            }
+        )
+    return candidates
+
+
 def _priced(order: dict, strategies: dict[str, str]) -> bool:
     return order.get("type") == "sell" and strategies.get(str(order.get("id") or ""), "manual") != "manual"
 
@@ -339,6 +394,7 @@ class TradeBook:
         self._floor = max(1, int(store.meta_get("trade_floor") or "4"))
         self._mine: list[dict] = []
         self._names: dict[str, dict] = {}
+        self._link_suggestions: set[str] = set()
         self._catalog_by_id: dict[str, dict] | None = None
         self._results: dict[str, dict] = {}
         self._stats: dict[str, tuple[float, tuple]] = {}
@@ -377,6 +433,10 @@ class TradeBook:
             self._results = {}
             self._queue = []
             self._error = None
+            suggestions = list(self._link_suggestions)
+            self._link_suggestions = set()
+        for key in suggestions:
+            self._inbox.discard(key)
         self._wake.set()
 
     def cancel_reprice(self) -> None:
@@ -629,6 +689,7 @@ class TradeBook:
                 "maxRank": max_rank if isinstance(max_rank, int) else None,
                 "subtypes": [value for value in subtypes if isinstance(value, str)] if isinstance(subtypes, list) else [],
                 "sculpture": "ayatan_sculpture" in tags,
+                "perTradeAllowed": "mod" not in tags,
             })
         options.sort(key=lambda item: (item["nameEn"].casefold(), item["name"].casefold()))
         return {"items": options}
@@ -652,19 +713,21 @@ class TradeBook:
             return self._fail("Неизвестная стратегия")
         price = 9999 if strategy != "manual" else _count(payload.get("price"), 1)
         quantity = _count(payload.get("quantity"), 1)
-        per_trade = _count(payload.get("perTrade"), 1)
+        per_trade_allowed = "mod" not in set(item.get("tags") or [])
+        per_trade = _count(payload.get("perTrade"), 1) if per_trade_allowed else None
         if price is None or quantity is None:
             return self._fail("Цена и количество — целые числа от 1")
-        if per_trade is None or per_trade > quantity:
+        if per_trade_allowed and (per_trade is None or per_trade > quantity):
             return self._fail("За одну сделку — целое число от 1 до общего количества")
         body = {
             "itemId": item_id,
             "type": "sell",
             "platinum": price,
             "quantity": quantity,
-            "perTrade": per_trade,
             "visible": strategy == "manual",
         }
+        if per_trade_allowed:
+            body["perTrade"] = per_trade
         max_rank = item.get("maxRank")
         if isinstance(max_rank, int):
             rank = _count(payload.get("rank"), 0)
@@ -771,6 +834,36 @@ class TradeBook:
                 self._error = str(exc)
         return self.snapshot()
 
+    def resolve_link_suggestion(self, item_id: str, accept: bool) -> dict:
+        item = self._inbox.get(item_id)
+        action = (item or {}).get("action") or {}
+        if not item or action.get("type") != "trade-link":
+            return {"ok": False, "error": "Предложение уже не актуально", "items": self._inbox.list()}
+        low_id = str(action.get("lowId") or "")
+        high_id = str(action.get("highId") or "")
+        key = str(item.get("key") or "")
+        if not accept:
+            self._store.reject_trade_link(low_id, high_id)
+            self._inbox.discard(key)
+            self._link_suggestions.discard(key)
+            return {"ok": True, "items": self._inbox.list()}
+        candidate = next(
+            (
+                row
+                for row in self._current_link_candidates()
+                if row["lowId"] == low_id and row["highId"] == high_id
+            ),
+            None,
+        )
+        if candidate is None:
+            self._inbox.discard(key)
+            self._link_suggestions.discard(key)
+            return {"ok": False, "error": "Ордера изменились, связать их уже нельзя", "items": self._inbox.list()}
+        self._store.save_trade_link(low_id, high_id)
+        self._inbox.discard(key)
+        self._link_suggestions.discard(key)
+        return {"ok": True, "items": self._inbox.list()}
+
     def link_max(self, order_id: str) -> dict:
         with self._lock:
             token = self._token
@@ -810,7 +903,6 @@ class TradeBook:
                     "type": "sell",
                     "platinum": price,
                     "quantity": quantity,
-                    "perTrade": max(1, _whole(order.get("perTrade")) or 1),
                     "visible": strategy == "manual",
                     "rank": max_rank,
                 },
@@ -835,6 +927,7 @@ class TradeBook:
                 return self._fail("Маркет создал ордер, но его номер не пришёл")
             self._store.save_trade_link(order_id, new_id)
             self._store.move_trade_order(new_id, self._store.trade_membership().get(order_id, ""))
+            self._sync_link_suggestions()
             if strategy != "manual":
                 self._store.save_trade_strategy(new_id, strategy)
                 self._store.hold_order(new_id, "price")
@@ -1344,6 +1437,7 @@ class TradeBook:
             finally:
                 with self._lock:
                     self._warm_done += 1
+        self._sync_link_suggestions()
         if first_error:
             raise MarketError(first_error)
 
@@ -1565,6 +1659,39 @@ class TradeBook:
             if low not in known or high not in known:
                 self._store.delete_trade_link(low)
 
+    def _current_link_candidates(self) -> list[dict]:
+        with self._lock:
+            mine = [dict(order) for order in self._mine]
+            cards = {key: dict(value) for key, value in self._names.items()}
+        return link_candidates(
+            mine,
+            cards,
+            self._store.trade_membership(),
+            self._store.trade_links(),
+            self._store.trade_link_rejections(),
+        )
+
+    def _sync_link_suggestions(self) -> None:
+        candidates = self._current_link_candidates()
+        active = set()
+        for candidate in candidates:
+            low_id = candidate["lowId"]
+            high_id = candidate["highId"]
+            key = f"trade-link:{low_id}:{high_id}"
+            active.add(key)
+            self._inbox.push(
+                "Связать ордера?",
+                f"{candidate['name']} · ранги 0 и {candidate['maxRank']} · ×{candidate['quantity']}",
+                "/trade",
+                key=key,
+                action={"type": "trade-link", "lowId": low_id, "highId": high_id},
+            )
+        with self._lock:
+            stale = self._link_suggestions - active
+            self._link_suggestions = active
+        for key in stale:
+            self._inbox.discard(key)
+
     def _reduce_stock(self, token: str, peer: dict) -> bool:
         if not peer or not peer.get("id"):
             return True
@@ -1592,6 +1719,7 @@ class TradeBook:
             self._results = {key: value for key, value in self._results.items() if key in known}
         for item_id in {order.get("itemId") for order in mine if order.get("itemId")}:
             self._card(str(item_id))
+        self._sync_link_suggestions()
 
     def _reload_quiet(self, token: str) -> None:
         try:

@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
-            self._send_json(rivens.create(user["token"], payload))
+            self._send_json(rivens.create(user["token"], payload, str(payload.get("replaceId") or "")))
             return
         if path == "/api/rivens/quote-new":
             user = self._user()

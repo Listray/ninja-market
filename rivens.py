@@ -92,7 +92,11 @@ class RivenBook:
                 "polarities": sorted(POLARITIES),
             }
 
-    def create(self, token: str, payload: dict) -> dict:
+    def create(self, token: str, payload: dict, replace_id: str = "") -> dict:
+        if replace_id:
+            replaced = self._known(token, replace_id)
+            if isinstance(replaced, str):
+                return {"error": replaced}
         prepared = self._prepare_stats(payload)
         if isinstance(prepared, dict):
             return prepared
@@ -138,8 +142,17 @@ class RivenBook:
             self._client.create_auction(token, body)
         except MarketError as exc:
             return {"error": str(exc)}
+        warning = ""
+        if replace_id:
+            try:
+                self._client.close_auction(token, replace_id)
+            except MarketError as exc:
+                warning = f"Новый ордер создан, но старый закрыть не удалось: {exc}"
         self._load(token)
-        return {"ok": True}
+        result = {"ok": True}
+        if warning:
+            result["warning"] = warning
+        return result
 
     def _prepare_stats(self, payload: dict) -> tuple | dict:
         try:
@@ -182,6 +195,8 @@ class RivenBook:
             value = raw.get("value")
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value == 0:
                 return {"error": f"Укажите ненулевое значение для «{stat['name']}»"}
+            magnitude = abs(value)
+            value = -magnitude if positive == stat["positiveIsNegative"] else magnitude
             stats.append({"positive": positive, "value": value, "url_name": slug})
         if positive_count not in (2, 3) or negative_count > 1 or negative_count != len(stats) - positive_count:
             return {"error": "Нужны две или три положительные характеристики и не более одной отрицательной"}
@@ -361,6 +376,7 @@ class RivenBook:
     def _row(self, auction: dict, item: dict) -> dict:
         positives = []
         positive_slugs = []
+        attributes = []
         negative = ""
         negative_slug = ""
         for stat in item.get("attributes") or []:
@@ -370,6 +386,9 @@ class RivenBook:
             if not slug:
                 continue
             name = self._stats.get(slug, slug)
+            value = stat.get("value")
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                attributes.append({"slug": slug, "value": value, "positive": stat.get("positive") is not False})
             if stat.get("positive") is False:
                 negative = name
                 negative_slug = slug
@@ -385,6 +404,10 @@ class RivenBook:
             note = auction.get("note") if isinstance(auction.get("note"), str) else ""
         reputation = auction.get("minimal_reputation")
         reputation = reputation if isinstance(reputation, int) and reputation >= 0 else 0
+        mastery = item.get("mastery_level")
+        mastery = mastery if isinstance(mastery, int) and 8 <= mastery <= 16 else 8
+        rerolls = item.get("re_rolls")
+        rerolls = rerolls if isinstance(rerolls, int) and rerolls >= 0 else 0
         return {
             "id": str(auction.get("id") or ""),
             "weapon": self._weapons.get(weapon_slug, weapon_slug),
@@ -395,7 +418,10 @@ class RivenBook:
             "positiveSlugs": positive_slugs,
             "negative": negative,
             "negativeSlug": negative_slug,
+            "attributes": attributes,
+            "mastery": mastery,
             "rank": rank,
+            "rerolls": rerolls,
             "maxRank": rank == MAX_RANK,
             "polarity": str(item.get("polarity") or "").lower(),
             "price": auction.get("buyout_price"),
@@ -465,9 +491,9 @@ def _riven_names(slugs: list[str], attributes: dict[str, dict]) -> list[str]:
             for prefix in prefixes:
                 name = attributes[prefix]["prefix"]
                 if name:
-                    names.append(f"{name.lower()}-{core_name.lower()}{suffix.lower()}")
+                    names.append(f"{name.capitalize()}-{core_name.capitalize()}{suffix.lower()}")
         else:
-            names.append(f"{core_name.lower()}{suffix.lower()}")
+            names.append(f"{core_name.capitalize()}{suffix.lower()}")
     return names
 
 
@@ -625,6 +651,16 @@ def _public(row: dict) -> dict:
         "polarity": row["polarity"],
         "price": row["price"],
         "visible": row["visible"],
+        "draft": {
+            "weapon": row["weaponSlug"],
+            "attributes": [dict(stat) for stat in row["attributes"]],
+            "name": row["roll"],
+            "mastery": row["mastery"],
+            "rank": row["rank"],
+            "rerolls": row["rerolls"],
+            "polarity": row["polarity"],
+            "price": row["price"],
+        },
     }
 
 

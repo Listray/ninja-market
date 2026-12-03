@@ -1080,21 +1080,21 @@ button.riven-card {
 }
 
 .riven-banner { justify-content: flex-end; }
-.riven-card-price {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 5px;
-  font-size: 14px;
-  font-weight: 600;
-  transition: top 520ms cubic-bezier(0.16, 1, 0.3, 1);
+.riven-price-banner {
+  left: -3px;
+  right: auto;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 0 18px 0 8px;
 }
-.riven-card:hover .riven-card-price,
-.riven-card:focus-visible .riven-card-price { top: 300px; }
+.riven-price-banner::before {
+  clip-path: polygon(0 0, calc(100% - 13px) 0, 100% 50%, calc(100% - 13px) 100%, 0 100%);
+}
+.riven-price-banner::after {
+  clip-path: polygon(2px 2px, calc(100% - 15px) 2px, calc(100% - 3px) 50%, calc(100% - 15px) calc(100% - 2px), 2px calc(100% - 2px));
+}
+.riven-price-value { font-size: 12px; }
+.riven-price-banner .mod-platinum { width: 13px; height: 13px; }
 .mod-platinum {
   width: 16px;
   height: 16px;
@@ -1160,6 +1160,7 @@ button.riven-card {
 
 .riven-dialog { width: min(520px, 92vw); position: relative; }
 .modal-close { position: absolute; top: 12px; right: 12px; z-index: 3; }
+.modal-edit { position: absolute; top: 12px; right: 48px; z-index: 3; }
 
 .riven-dialog .modal-actions button:disabled {
   background: var(--chip);
@@ -1185,6 +1186,7 @@ button.riven-card {
   width: min(680px, 94vw);
   max-height: 92vh;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .create-dialog h2 { margin: 0 36px 20px 0; font-size: 20px; }
 .create-field { display: grid; gap: 7px; margin-bottom: 16px; color: var(--muted); }
@@ -1238,7 +1240,7 @@ button.riven-card {
 }
 .create-polarity-button:focus { border-color: var(--accent); outline: none; }
 .create-polarity-button img, .polarity-option img { width: 20px; height: 20px; flex: 0 0 auto; }
-.polarity-list { width: 100%; }
+.create-polarity-select .polarity-list { top: auto; bottom: calc(100% + 5px); width: 100%; }
 .polarity-option { display: flex; align-items: center; gap: 8px; width: 100%; }
 .create-price { grid-template-columns: 120px minmax(0, 1fr); align-items: center; }
 .create-price-controls { display: flex; align-items: center; gap: 10px; }

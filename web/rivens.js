@@ -12,10 +12,12 @@ const resultEl = document.querySelector("#quote-result");
 const quoteErrorEl = document.querySelector("#quote-error");
 const saveEl = document.querySelector("#quote-save");
 const cancelEl = document.querySelector("#quote-cancel");
+const editEl = document.querySelector("#quote-edit");
 const deleteEl = document.querySelector("#quote-delete");
 const newEl = document.querySelector("#new-riven");
 const createEl = document.querySelector("#create");
 const createFormEl = document.querySelector("#create-form");
+const createTitleEl = document.querySelector("#create-title");
 const createCancelEl = document.querySelector("#create-cancel");
 const createWeaponEl = document.querySelector("#create-weapon");
 const createWeaponsEl = document.querySelector("#create-weapons");
@@ -73,6 +75,7 @@ let createMotion = null;
 let createOptions = null;
 let optionsPromise = null;
 let creating = false;
+let editingRow = null;
 
 newEl.disabled = true;
 
@@ -116,20 +119,7 @@ function renderCard(row) {
   card.className = "mod-card riven-card rarity-legendary";
   const built = renderMod(row);
   card.appendChild(built.frame);
-  const footer = document.createElement("span");
-  footer.className = "riven-card-price";
-  const price = document.createElement("span");
-  price.textContent = priceText(row.price);
-  footer.appendChild(price);
-  if (Number.isInteger(row.price)) {
-    const platinum = document.createElement("img");
-    platinum.className = "mod-platinum";
-    platinum.src = "/marks/platinum.png";
-    platinum.alt = "Платина";
-    footer.appendChild(platinum);
-  }
-  card.appendChild(footer);
-  card.addEventListener("click", () => openQuote(row, price, card));
+  card.addEventListener("click", () => openQuote(row, built.price, card));
   return card;
 }
 
@@ -139,6 +129,19 @@ function renderMod(row) {
 
   const banner = document.createElement("span");
   banner.className = "mod-banner riven-banner";
+  const priceBanner = document.createElement("span");
+  priceBanner.className = "mod-banner riven-price-banner";
+  const price = document.createElement("span");
+  price.className = "mod-drain riven-price-value";
+  price.textContent = priceText(row.price);
+  priceBanner.appendChild(price);
+  if (Number.isInteger(row.price)) {
+    const platinum = document.createElement("img");
+    platinum.className = "mod-platinum";
+    platinum.src = "/marks/platinum.png";
+    platinum.alt = "Платина";
+    priceBanner.appendChild(platinum);
+  }
   if (POLARITIES.has(row.polarity)) {
     const polarity = document.createElement("span");
     polarity.className = "mod-polarity";
@@ -181,8 +184,8 @@ function renderMod(row) {
     ranks.appendChild(mark);
   }
 
-  frame.append(banner, art, title, effect, ranks);
-  return { frame, title };
+  frame.append(banner, priceBanner, art, title, effect, ranks);
+  return { frame, title, price };
 }
 
 function statsNodes(row) {
@@ -495,10 +498,12 @@ async function loadCreateOptions() {
   return optionsPromise;
 }
 
-async function openCreate() {
+async function openCreate(row = null) {
   if (creating || !createEl.hidden) return;
+  editingRow = row;
   if (!quoteEl.hidden) closeQuote();
   createFormEl.reset();
+  createTitleEl.textContent = row ? "Редактирование мода разлома" : "Новый мод разлома";
   paintCreatePolarity();
   hideCreatePolarities();
   for (const input of createFormEl.querySelectorAll(".autocomplete > input")) input.dataset.slug = "";
@@ -513,13 +518,14 @@ async function openCreate() {
     const options = await loadCreateOptions();
     if (createEl.hidden) return;
     fillCreateOptions(options);
+    if (row) fillCreateDraft(row.draft);
     createSubmitEl.disabled = false;
     createQuoteEl.disabled = false;
-    createSubmitEl.textContent = "Создать";
+    createSubmitEl.textContent = row ? "Сохранить" : "Создать";
   } catch (error) {
     if (createEl.hidden) return;
     showCreateError(error.message || "Не удалось загрузить справочники");
-    createSubmitEl.textContent = "Создать";
+    createSubmitEl.textContent = row ? "Сохранить" : "Создать";
   }
 }
 
@@ -639,6 +645,36 @@ function fillCreateOptions(options) {
   refreshStatOptions();
 }
 
+function fillCreateDraft(draft) {
+  const weapon = createOptions.weapons.find((item) => item.slug === draft.weapon);
+  if (!weapon) throw new Error("Оружие этого разлома отсутствует в справочнике");
+  createWeaponEl.value = weapon.name;
+  createWeaponEl.dataset.slug = weapon.slug;
+  const positives = draft.attributes.filter((stat) => stat.positive);
+  const negatives = draft.attributes.filter((stat) => !stat.positive);
+  for (const row of createFormEl.querySelectorAll("[data-stat]")) {
+    const positive = row.dataset.positive === "true";
+    const index = Number(row.dataset.stat);
+    const stat = positive ? positives[index] : negatives[0];
+    if (!stat) continue;
+    const attribute = createOptions.attributes.find((item) => item.slug === stat.slug);
+    if (!attribute) continue;
+    const nameInput = row.querySelector(".create-stat-name");
+    nameInput.value = attribute.name;
+    nameInput.dataset.slug = attribute.slug;
+    row.querySelector(".create-stat-value").value = String(Math.abs(stat.value));
+  }
+  document.querySelector("#create-mastery").value = String(draft.mastery);
+  document.querySelector("#create-rank").value = String(draft.rank);
+  document.querySelector("#create-rerolls").value = String(draft.rerolls);
+  createPriceEl.value = String(draft.price);
+  createPolarityEl.value = POLARITIES.has(draft.polarity) ? draft.polarity : "madurai";
+  paintCreatePolarity();
+  refreshStatOptions();
+  const name = [...createNameEl.options].find((option) => option.value.toLowerCase() === draft.name.toLowerCase());
+  if (name) createNameEl.value = name.value;
+}
+
 function wireAutocomplete(input, list, getItems, onChange) {
   let matches = [];
   let active = -1;
@@ -654,7 +690,15 @@ function wireAutocomplete(input, list, getItems, onChange) {
       hide();
       return;
     }
-    matches = getItems().filter((item) => item.label.toLocaleLowerCase("ru").includes(query)).slice(0, 10);
+    matches = getItems().filter((item) => {
+      const label = item.label.toLocaleLowerCase("ru");
+      return label.includes(query);
+    }).sort((left, right) => {
+      const leftLabel = left.label.toLocaleLowerCase("ru");
+      const rightLabel = right.label.toLocaleLowerCase("ru");
+      const rank = (label) => label === query ? 0 : label.startsWith(query) ? 1 : 2;
+      return rank(leftLabel) - rank(rightLabel);
+    }).slice(0, 10);
     for (const item of matches) {
       const button = document.createElement("button");
       button.type = "button";
@@ -744,13 +788,17 @@ function refreshRivenNames() {
       const right = createOptions.attributes.find((stat) => stat.slug === last);
       if (!left?.prefix || !right?.suffix) continue;
       const prefixes = positives.filter((slug) => slug !== core && slug !== last);
+      const coreName = left.prefix.charAt(0).toUpperCase() + left.prefix.slice(1).toLowerCase();
       if (!prefixes.length) {
-        names.push(`${left.prefix.toLowerCase()}${right.suffix.toLowerCase()}`);
+        names.push(`${coreName}${right.suffix.toLowerCase()}`);
         continue;
       }
       for (const prefix of prefixes) {
         const stat = createOptions.attributes.find((item) => item.slug === prefix);
-        if (stat?.prefix) names.push(`${stat.prefix.toLowerCase()}-${left.prefix.toLowerCase()}${right.suffix.toLowerCase()}`);
+        if (stat?.prefix) {
+          const prefixName = stat.prefix.charAt(0).toUpperCase() + stat.prefix.slice(1).toLowerCase();
+          names.push(`${prefixName}-${coreName}${right.suffix.toLowerCase()}`);
+        }
       }
     }
   }
@@ -796,7 +844,7 @@ function createDraft() {
   const rerolls = Number(document.querySelector("#create-rerolls").value);
   const price = Number(document.querySelector("#create-price").value);
   if (![mastery, rank, rerolls, price].every(Number.isInteger)) throw new Error("MR, ранг, рероллы и цена должны быть целыми числами.");
-  return {
+  const draft = {
     weapon: weapon.slug,
     attributes,
     name: createNameEl.value,
@@ -806,16 +854,26 @@ function createDraft() {
     polarity: createPolarityEl.value,
     price,
   };
+  if (editingRow) draft.replaceId = editingRow.id;
+  return draft;
 }
 
-newEl.addEventListener("click", openCreate);
+newEl.addEventListener("click", () => openCreate());
+editEl.addEventListener("click", () => {
+  if (!openRow) return;
+  if (!openRow.draft) {
+    showQuoteError("Данные для редактирования ещё загружаются.");
+    return;
+  }
+  openCreate(openRow);
+});
 createCancelEl.addEventListener("click", closeCreate);
 createEl.addEventListener("click", (event) => {
   if (!event.target.closest(".create-polarity-select")) hideCreatePolarities();
   if (!event.target.closest(".autocomplete")) {
     for (const input of createEl.querySelectorAll(".autocomplete > input")) input.autocompleteHide?.();
   }
-  // Форму нового разлома закрываем только крестиком или Escape.
+  // Форму разлома закрываем только крестиком или Escape.
 });
 createQuoteEl.addEventListener("click", async () => {
   if (creating || createQuoteEl.disabled) return;
@@ -872,9 +930,10 @@ createFormEl.addEventListener("submit", async (event) => {
     return;
   }
   creating = true;
+  const replaced = Boolean(editingRow);
   createSubmitEl.disabled = true;
   createQuoteEl.disabled = true;
-  createSubmitEl.textContent = "Создание…";
+  createSubmitEl.textContent = replaced ? "Сохранение…" : "Создание…";
   showCreateError("");
   try {
     const response = await fetch("/api/rivens/create", {
@@ -891,15 +950,20 @@ createFormEl.addEventListener("submit", async (event) => {
       showCreateError(payload.error || "Маркет не ответил");
       return;
     }
+    editingRow = null;
     closeCreate(true);
     await start();
+    if (payload.warning) {
+      errorEl.hidden = false;
+      errorEl.textContent = payload.warning;
+    }
   } catch (error) {
     showCreateError("Маркет не ответил");
   } finally {
     creating = false;
     createSubmitEl.disabled = false;
     createQuoteEl.disabled = false;
-    createSubmitEl.textContent = "Создать";
+    createSubmitEl.textContent = replaced ? "Сохранить" : "Создать";
   }
 });
 

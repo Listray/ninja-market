@@ -417,6 +417,7 @@ class TradeBook:
         self._reprice_finished = False
         # Фоновый выход в сеть: сначала скрываем ордера, потом ставим статус.
         self._intent = ""
+        self._status_pending = 0
         self._online_busy = False
         self._online_job: tuple[str, str] | None = None
         self._online_wake = threading.Event()
@@ -476,6 +477,16 @@ class TradeBook:
         with self._lock:
             self._intent = status
 
+    def begin_status(self, status: str) -> None:
+        with self._lock:
+            self._status_pending += 1
+            self._intent = status
+
+    def end_status(self) -> None:
+        with self._lock:
+            if self._status_pending:
+                self._status_pending -= 1
+
     def autofollow(self) -> bool:
         with self._lock:
             return self._enabled
@@ -502,10 +513,10 @@ class TradeBook:
         return True
 
     def pending_status(self) -> str:
-        """Статус, к которому идём фоновым выходом в сеть (пусто — не идём)."""
+        """Цель любого незавершённого изменения статуса на маркете."""
         with self._lock:
-            if self._online_busy and self._online_job:
-                return self._online_job[1]
+            if self._online_busy or self._status_pending:
+                return self._intent
             return ""
 
     def _online_loop(self) -> None:
@@ -689,7 +700,7 @@ class TradeBook:
                 "maxRank": max_rank if isinstance(max_rank, int) else None,
                 "subtypes": [value for value in subtypes if isinstance(value, str)] if isinstance(subtypes, list) else [],
                 "sculpture": "ayatan_sculpture" in tags,
-                "perTradeAllowed": "mod" not in tags,
+                "perTradeAllowed": item.get("bulkTradable") is True,
             })
         options.sort(key=lambda item: (item["nameEn"].casefold(), item["name"].casefold()))
         return {"items": options}
@@ -713,12 +724,12 @@ class TradeBook:
             return self._fail("Неизвестная стратегия")
         price = 9999 if strategy != "manual" else _count(payload.get("price"), 1)
         quantity = _count(payload.get("quantity"), 1)
-        per_trade_allowed = "mod" not in set(item.get("tags") or [])
+        per_trade_allowed = item.get("bulkTradable") is True
         per_trade = _count(payload.get("perTrade"), 1) if per_trade_allowed else None
         if price is None or quantity is None:
             return self._fail("Цена и количество — целые числа от 1")
-        if per_trade_allowed and (per_trade is None or per_trade > quantity):
-            return self._fail("За одну сделку — целое число от 1 до общего количества")
+        if per_trade_allowed and (per_trade is None or per_trade > 6 or quantity % per_trade):
+            return self._fail("За одну сделку — целое число от 1 до 6, на которое делится общее количество")
         body = {
             "itemId": item_id,
             "type": "sell",

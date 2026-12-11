@@ -441,8 +441,8 @@ async function createOrder(event) {
     showNewOrderError("Цена и количество — целые числа от 1.");
     return;
   }
-  if (item.perTradeAllowed && (perTrade == null || perTrade > quantity)) {
-    showNewOrderError("За одну сделку — целое число от 1 до общего количества.");
+  if (item.perTradeAllowed && (perTrade == null || perTrade > 6 || quantity % perTrade !== 0)) {
+    showNewOrderError("За одну сделку — целое число от 1 до 6, на которое делится общее количество.");
     return;
   }
   const body = {

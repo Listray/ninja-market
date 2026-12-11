@@ -81,6 +81,7 @@ FILES = {
 store = Store()
 profile_lock = threading.Lock()
 profile_cache: dict[str, tuple[float, dict]] = {}
+profile_transitions: set[str] = set()
 PROFILE_TTL = 30.0
 # Хендлеры и ривены: короткий таймаут, мало попыток — юзер не должен ждать минуты.
 client = MarketClient(timeout=12.0, attempts=3)
@@ -104,6 +105,7 @@ def _expire_market_token(token: str) -> None:
     sessions.drop_token(token)
     with profile_lock:
         profile_cache.pop(token, None)
+        profile_transitions.discard(token)
     remaining = sessions.any_token()
     trade.set_token(remaining)
     rivens.set_token(remaining or "")
@@ -603,36 +605,42 @@ class Handler(BaseHTTPRequestHandler):
         public = sessions.public(session)
         if public["kind"] != "user" or not session.get("token"):
             return public
+        token = session["token"]
+        pending_status = trade.pending_status()
+        with profile_lock:
+            if pending_status:
+                profile_transitions.add(token)
+            refresh = not pending_status and token in profile_transitions
         try:
-            me = self._me_cached(session["token"])
+            me = self._me_cached(token, refresh=refresh)
         except MarketAuthError:
             raise
         except MarketError as exc:
             public["error"] = str(exc)
             return public
+        if refresh:
+            with profile_lock:
+                profile_transitions.discard(token)
         avatar = me.get("avatar") or ""
         if isinstance(avatar, str) and avatar and not avatar.startswith("http"):
             avatar = "https://warframe.market/static/assets/" + avatar.lstrip("/")
         else:
             avatar = avatar if isinstance(avatar, str) else ""
         public["name"] = me.get("ingameName") or public["name"]
-        pending_status = trade.pending_status()
         public["pending"] = bool(pending_status)
-        if pending_status:
-            public["status"] = pending_status
-        else:
-            public["status"] = self._presence(me)
-            trade.note_status(public["status"])
+        public["targetStatus"] = pending_status
+        public["status"] = self._presence(me)
         public["avatar"] = avatar
         return public
 
-    def _me_cached(self, token: str) -> dict:
+    def _me_cached(self, token: str, refresh: bool = False) -> dict:
         """Профиль с маркета: короткий кэш, чтобы страницы не дёргали маркет на каждый переход."""
         now = time.monotonic()
-        with profile_lock:
-            hit = profile_cache.get(token)
-            if hit and now - hit[0] < PROFILE_TTL:
-                return dict(hit[1])
+        if not refresh:
+            with profile_lock:
+                hit = profile_cache.get(token)
+                if hit and now - hit[0] < PROFILE_TTL:
+                    return dict(hit[1])
         me = client.me(token)
         with profile_lock:
             profile_cache[token] = (now, dict(me))
@@ -671,11 +679,10 @@ class Handler(BaseHTTPRequestHandler):
         # скрытия и сброса переоценки не будет. «В сети» и «в игре» для нас
         # равнозначны, невидимость во время ожидания — тоже просто ретаргет.
         if trade.online_pending():
+            with profile_lock:
+                profile_transitions.add(session["token"])
             trade.start_online(session["token"], status)
-            profile = self._profile(session)
-            profile["status"] = status
-            profile["pending"] = True
-            self._send_json(profile)
+            self._send_json(self._profile(session))
             return
         # Процедура скрытия и переоценки нужна только при выходе из офлайна
         # или невидимости. Между «в сети» и «в игре» просто меняем статус.
@@ -684,12 +691,12 @@ class Handler(BaseHTTPRequestHandler):
             trade.note_status("offline")
             # Скрытие ордеров перед выходом идёт в фоне: отвечаем сразу,
             # статус на маркете выставится после сокрытия.
+            with profile_lock:
+                profile_transitions.add(session["token"])
             trade.start_online(session["token"], status)
-            profile = self._profile(session)
-            profile["status"] = status
-            profile["pending"] = True
-            self._send_json(profile)
+            self._send_json(self._profile(session))
             return
+        trade.begin_status(status)
         try:
             client.set_status(session["token"], status)
         except MarketAuthError:
@@ -697,14 +704,16 @@ class Handler(BaseHTTPRequestHandler):
         except MarketError as exc:
             self._send_json({"error": str(exc)}, status=502)
             return
+        finally:
+            trade.end_status()
         if status in ("invisible", "offline"):
             trade.cancel_reprice()
         trade.set_intent(status)
         trade.note_status(status)
-        profile = self._profile(session)
-        profile["status"] = status
-        trade.note_status(status)
-        self._send_json(profile)
+        with profile_lock:
+            profile_cache.pop(session["token"], None)
+            profile_transitions.discard(session["token"])
+        self._send_json(self._profile(session))
 
     def _session(self) -> dict | None:
         return sessions.get(self._cookie("nm_session"))

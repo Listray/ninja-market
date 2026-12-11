@@ -164,16 +164,55 @@ with patch("trading.catalog.items", return_value=[mod_item]):
 assert created.get("createdId") == "created-mod", created
 assert "perTrade" not in create_market.bodies[0], create_market.bodies
 
+blueprint_item = {
+    "id": "blueprint",
+    "slug": "akarius_prime_blueprint",
+    "tags": ["prime", "secondary", "weapon", "blueprint"],
+    "i18n": {"ru": {"name": "Акариус Прайм (Чертеж)"}},
+}
+blueprint_market = CreateMarket([], "created-blueprint")
+create_trade._client = blueprint_market
+create_trade._mine = []
+create_trade._catalog_by_id = None
+with patch("trading.catalog.items", return_value=[blueprint_item]):
+    created = create_trade.create_order(
+        {"itemId": "blueprint", "price": 10, "quantity": 3, "perTrade": 1, "strategy": "manual"}
+    )
+assert created.get("createdId") == "created-blueprint", created
+assert "perTrade" not in blueprint_market.bodies[0], blueprint_market.bodies
+
 sculpture = {
     "id": "sculpture",
     "slug": "anasa",
     "tags": ["ayatan_sculpture"],
+    "bulkTradable": True,
     "i18n": {"ru": {"name": "Анаса"}},
 }
 sculpture_market = CreateMarket([], "created-sculpture")
 create_trade._client = sculpture_market
 create_trade._mine = []
 create_trade._catalog_by_id = None
+with patch("trading.catalog.items", return_value=[mod_item, blueprint_item, sculpture]):
+    options = create_trade.item_options()["items"]
+assert {item["id"]: item["perTradeAllowed"] for item in options} == {
+    "mod": False,
+    "blueprint": False,
+    "sculpture": True,
+}
+with patch("trading.catalog.items", return_value=[sculpture]):
+    invalid = create_trade.create_order(
+        {
+            "itemId": "sculpture",
+            "price": 10,
+            "quantity": 3,
+            "perTrade": 2,
+            "cyanStars": 0,
+            "amberStars": 0,
+            "strategy": "manual",
+        }
+    )
+assert invalid.get("error"), invalid
+assert not sculpture_market.bodies, sculpture_market.bodies
 with patch("trading.catalog.items", return_value=[sculpture]):
     created = create_trade.create_order(
         {
@@ -188,7 +227,17 @@ with patch("trading.catalog.items", return_value=[sculpture]):
     )
 assert created.get("createdId") == "created-sculpture", created
 assert sculpture_market.bodies[0]["perTrade"] == 1, sculpture_market.bodies
-print("4.2. обычное создание: у мода perTrade не отправляется, у скульптуры сохранён — ок")
+print("4.2. создание: perTrade только у bulkTradable, скульптуры проверяют размер лота — ок")
+
+with create_trade._lock:
+    create_trade._online_busy = True
+    create_trade._online_job = None
+    create_trade._intent = "ingame"
+assert create_trade.pending_status() == "ingame"
+with create_trade._lock:
+    create_trade._online_busy = False
+    create_trade._intent = ""
+print("4.3. ожидание длится весь фоновый переход, а не только постановку задачи — ок")
 
 session_store = Store(root / "sessions.db")
 session_manager = Sessions(session_store)
@@ -235,10 +284,14 @@ thread.start()
 port = server.server_address[1]
 
 
-def request(path, session=None):
+def request(path, session=None, method="GET", payload=None):
     connection = http.client.HTTPConnection(app.HOST, port, timeout=5)
     headers = {"Cookie": f"nm_session={session}"} if session else {}
-    connection.request("GET", path, headers=headers)
+    body = None
+    if payload is not None:
+        body = json.dumps(payload)
+        headers["Content-Type"] = "application/json"
+    connection.request(method, path, body=body, headers=headers)
     response = connection.getresponse()
     body = response.read()
     result = (response.status, dict(response.getheaders()), body)
@@ -248,14 +301,27 @@ def request(path, session=None):
 
 class FakeProfileMarket:
     error = None
+    presence = "offline"
+    calls = []
+    status_entered = None
+    status_release = None
 
     @classmethod
     def me(cls, token):
+        cls.calls.append(token)
         if isinstance(cls.error, MarketAuthError):
             app._expire_market_token(token)
         if cls.error:
             raise cls.error
-        return {"id": "user", "ingameName": "Тест", "status": "offline"}
+        return {"id": "user", "ingameName": "Тест", "status": cls.presence}
+
+    @classmethod
+    def set_status(cls, token, status):
+        if cls.status_entered:
+            cls.status_entered.set()
+        if cls.status_release:
+            assert cls.status_release.wait(5), "тест не отпустил смену статуса"
+        cls.presence = status
 
 
 app.client = FakeProfileMarket()
@@ -286,6 +352,147 @@ status, headers, _body = request("/desktop/resume")
 assert status == 302 and headers.get("Location") == "/home", (status, headers)
 assert f"nm_session={resume_id}" in headers.get("Set-Cookie", "")
 assert app.sessions.get(resume_id) is not None
+
+
+class TransitionTrade:
+    def __init__(self):
+        self.pending = ""
+        self.notes = []
+        self.started = []
+
+    def set_token(self, token):
+        pass
+
+    def warmup(self):
+        pass
+
+    def pending_status(self):
+        return self.pending
+
+    def known_status(self):
+        return "offline"
+
+    def online_pending(self):
+        return False
+
+    def autofollow(self):
+        return True
+
+    def note_status(self, status):
+        self.notes.append(status)
+
+    def start_online(self, token, status):
+        self.started.append((token, status))
+        self.pending = status
+
+    def begin_status(self, status):
+        self.pending = status
+
+    def end_status(self):
+        self.pending = ""
+
+    def set_intent(self, status):
+        pass
+
+    def cancel_reprice(self):
+        pass
+
+
+FakeProfileMarket.error = None
+FakeProfileMarket.presence = "offline"
+FakeProfileMarket.calls = []
+transition_id = app.sessions.user("transition-token", "Тест", True)
+status, _headers, body = request("/api/me", transition_id)
+assert status == 200 and json.loads(body)["status"] == "offline"
+transition_trade = TransitionTrade()
+with patch.object(app, "trade", transition_trade):
+    status, _headers, body = request(
+        "/api/profile/status",
+        transition_id,
+        method="POST",
+        payload={"status": "ingame"},
+    )
+    payload = json.loads(body)
+    assert status == 200, payload
+    assert payload["status"] == "offline", payload
+    assert payload["pending"] is True and payload["targetStatus"] == "ingame", payload
+    assert transition_trade.started == [("transition-token", "ingame")]
+    assert transition_trade.notes == ["offline"], transition_trade.notes
+
+    transition_trade.pending = ""
+    FakeProfileMarket.presence = "ingame"
+    calls_before = len(FakeProfileMarket.calls)
+    status, _headers, body = request("/api/me", transition_id)
+    payload = json.loads(body)
+    assert status == 200 and payload["status"] == "ingame", payload
+    assert payload["pending"] is False and payload["targetStatus"] == "", payload
+    assert len(FakeProfileMarket.calls) == calls_before + 1, FakeProfileMarket.calls
+    assert transition_trade.notes == ["offline"], transition_trade.notes
+
+with app.profile_lock:
+    app.profile_cache.pop("transition-token", None)
+    app.profile_transitions.discard("transition-token")
+app.sessions.drop(transition_id)
+print("8. переход: отдельное ожидание, свежий статус после него и никакой записи из профиля — ок")
+
+
+class DirectStatusTrade(TransitionTrade):
+    def __init__(self):
+        super().__init__()
+        self.cancelled = 0
+
+    def known_status(self):
+        return "ingame"
+
+    def cancel_reprice(self):
+        self.cancelled += 1
+
+
+FakeProfileMarket.presence = "ingame"
+direct_id = app.sessions.user("direct-transition-token", "Тест", True)
+status, _headers, body = request("/api/me", direct_id)
+assert status == 200 and json.loads(body)["status"] == "ingame"
+direct_trade = DirectStatusTrade()
+FakeProfileMarket.status_entered = threading.Event()
+FakeProfileMarket.status_release = threading.Event()
+with patch.object(app, "trade", direct_trade):
+    direct_result = []
+
+    def change_directly():
+        direct_result.append(
+            request(
+                "/api/profile/status",
+                direct_id,
+                method="POST",
+                payload={"status": "invisible"},
+            )
+        )
+
+    changer = threading.Thread(target=change_directly)
+    changer.start()
+    assert FakeProfileMarket.status_entered.wait(5), "синхронная смена статуса не началась"
+    status, _headers, body = request("/api/me", direct_id)
+    payload = json.loads(body)
+    assert status == 200 and payload["status"] == "ingame", payload
+    assert payload["pending"] is True and payload["targetStatus"] == "invisible", payload
+    FakeProfileMarket.status_release.set()
+    changer.join(timeout=5)
+    assert not changer.is_alive(), "синхронная смена статуса не завершилась"
+
+status, _headers, body = direct_result[0]
+payload = json.loads(body)
+assert status == 200 and payload["status"] == "invisible", payload
+assert payload["pending"] is False and payload["targetStatus"] == "", payload
+assert direct_trade.cancelled == 1
+assert direct_trade.notes == ["invisible"], direct_trade.notes
+FakeProfileMarket.status_entered = None
+FakeProfileMarket.status_release = None
+with app.profile_lock:
+    app.profile_cache.pop("direct-transition-token", None)
+    app.profile_transitions.discard("direct-transition-token")
+app.sessions.drop(direct_id)
+print("9. синхронная смена: ожидание до ответа маркета, затем фактический статус — ок")
+
 server.shutdown()
 server.server_close()
 thread.join(timeout=5)

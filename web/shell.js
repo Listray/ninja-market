@@ -475,6 +475,8 @@ const profile = document.createElement("div");
 profile.className = "profile";
 profile.tabIndex = 0;
 profile.hidden = true;
+let lastProfile = null;
+let localStatusPending = false;
 
 function mountProfile() {
   const top = document.querySelector(".top");
@@ -491,6 +493,7 @@ function mountProfile() {
 }
 
 function paintProfile(me) {
+  lastProfile = me;
   profile.hidden = false;
   profile.replaceChildren();
   const letter = (me.name || "?").slice(0, 1);
@@ -518,9 +521,9 @@ function paintProfile(me) {
   const current = me.status || "offline";
   status.className = me.error ? "profile-status is-error" : `profile-status is-${me.kind === "user" ? current : "guest"}`;
   status.textContent = me.error || (me.kind === "user" ? STATUS_LABEL[current] || "Не в сети" : "Гостевой вход");
-  if (me.pending && !me.error) {
-    status.textContent += "…";
-    status.title = "Скрываю ордера перед выходом в сеть";
+  if ((localStatusPending || me.pending) && !me.error) {
+    status.textContent = "Ожидание";
+    status.title = "Идёт изменение статуса на Маркете";
     setTimeout(loadProfile, 3000);
   }
   text.append(name, status);
@@ -558,6 +561,12 @@ function paintProfile(me) {
 async function chooseStatus(status) {
   const buttons = profile.querySelectorAll(".profile-menu-card button:not(.profile-logout)");
   for (const button of buttons) button.disabled = true;
+  localStatusPending = true;
+  const statusNode = profile.querySelector(".profile-status");
+  if (statusNode) {
+    statusNode.textContent = "Ожидание";
+    statusNode.title = "Идёт изменение статуса на Маркете";
+  }
   try {
     const response = await fetch("/api/profile/status", {
       method: "POST",
@@ -566,6 +575,7 @@ async function chooseStatus(status) {
       body: JSON.stringify({ status }),
     });
     const payload = await response.json();
+    localStatusPending = false;
     if (!response.ok) {
       const name = profile.querySelector(".profile-name");
       paintProfile({
@@ -578,7 +588,13 @@ async function chooseStatus(status) {
     }
     paintProfile(payload);
   } catch (error) {
-    for (const button of buttons) button.disabled = false;
+    localStatusPending = false;
+    if (lastProfile) paintProfile(lastProfile);
+    loadProfile();
+  } finally {
+    for (const button of profile.querySelectorAll(".profile-menu-card button:not(.profile-logout)")) {
+      button.disabled = false;
+    }
   }
 }
 

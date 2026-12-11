@@ -79,41 +79,64 @@ let createOptions = null;
 let optionsPromise = null;
 let creating = false;
 let editingRow = null;
+let loadPromise = null;
+let loadTimer = null;
 
 newEl.disabled = true;
 
-async function start() {
+function start() {
+  if (loadPromise) return loadPromise;
+  clearTimeout(loadTimer);
+  loadPromise = loadRivens();
+  return loadPromise.finally(() => {
+    loadPromise = null;
+  });
+}
+
+async function loadRivens() {
   statusEl.textContent = "Загрузка…";
-  const [me, response] = await Promise.all([
-    fetch("/api/me"),
-    fetch("/api/rivens"),
-  ]);
-  if (me.status === 401 || response.status === 401) {
-    location.href = "/login";
-    return;
-  }
-  const profile = await me.json();
-  if (profile.kind !== "user") {
-    statusEl.textContent = "Нужен вход";
-    gateEl.hidden = false;
-    return;
-  }
-  newEl.disabled = false;
-  const board = await response.json();
-  if (board.warming) {
-    statusEl.textContent = "Загрузка…";
-    emptyEl.hidden = true;
-    return;
-  }
-  if (board.error) {
+  try {
+    const [me, response] = await Promise.all([
+      fetch("/api/me"),
+      fetch("/api/rivens"),
+    ]);
+    if (me.status === 401 || response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    const profile = await me.json();
+    if (profile.kind !== "user") {
+      statusEl.textContent = "Нужен вход";
+      gateEl.hidden = false;
+      return;
+    }
+    newEl.disabled = false;
+    const board = await response.json();
+    errorEl.hidden = true;
+    if (board.error) {
+      statusEl.textContent = "Ошибка загрузки";
+      errorEl.hidden = false;
+      errorEl.textContent = board.error;
+      emptyEl.hidden = true;
+      return;
+    }
+    if (board.warming) {
+      statusEl.textContent = "Загрузка…";
+      emptyEl.hidden = true;
+      loadTimer = setTimeout(start, 1500);
+      return;
+    }
+    const rows = board.rows || [];
+    statusEl.textContent = rows.length ? `${countFormat.format(rows.length)} на аукционе` : "";
+    emptyEl.hidden = rows.length > 0;
+    boardEl.replaceChildren();
+    for (const row of rows) boardEl.appendChild(renderCard(row));
+  } catch (error) {
+    statusEl.textContent = "Ошибка загрузки";
     errorEl.hidden = false;
-    errorEl.textContent = board.error;
+    errorEl.textContent = "Не удалось загрузить моды разлома";
+    emptyEl.hidden = true;
   }
-  const rows = board.rows || [];
-  statusEl.textContent = rows.length ? `${countFormat.format(rows.length)} на аукционе` : "";
-  emptyEl.hidden = rows.length > 0;
-  boardEl.replaceChildren();
-  for (const row of rows) boardEl.appendChild(renderCard(row));
 }
 
 function renderCard(row) {

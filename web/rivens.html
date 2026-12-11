@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Моды разлома — Ninja Market</title>
-  <link rel="stylesheet" href="/style.css?v=6">
+  <link rel="stylesheet" href="/style.css?v=8">
 </head>
 <body data-warm>
   <header class="top">
@@ -40,6 +40,10 @@
       <div class="quote-row quote-estimate-row">
         <span>Оценка:</span>
         <span id="quote-result" class="quote-value quote-estimate-value">не оценено</span>
+        <span class="estimate-help">
+          <button type="button" class="estimate-help-button" aria-label="Как рассчитана оценка" aria-describedby="quote-detail">?</button>
+          <span id="quote-detail" class="estimate-tooltip" role="tooltip" hidden></span>
+        </span>
       </div>
       <p id="quote-error" class="error" hidden></p>
       <div class="modal-actions quote-actions">
@@ -97,6 +101,10 @@
         <div class="create-price-controls">
           <span class="create-value"><input id="create-price" inputmode="numeric" autocomplete="off" required><img class="mod-platinum" src="/marks/platinum.png" alt="Платина"></span>
           <button type="button" id="create-quote" class="chip">Оценить</button>
+          <span class="estimate-help">
+            <button type="button" class="estimate-help-button" aria-label="Как рассчитана оценка" aria-describedby="create-quote-detail">?</button>
+            <span id="create-quote-detail" class="estimate-tooltip" role="tooltip" hidden></span>
+          </span>
         </div>
       </div>
       <p id="create-error" class="error" hidden></p>
@@ -106,6 +114,6 @@
     </form>
   </div>
   <script src="/shell.js"></script>
-  <script src="/rivens.js?v=7"></script>
+  <script src="/rivens.js?v=9"></script>
 </body>
 </html>

@@ -1130,7 +1130,41 @@ button.riven-card {
   border: 0;
   outline: 0;
 }
-.quote-estimate-row { margin-top: 10px; }
+.quote-estimate-row { margin-top: 10px; grid-template-columns: 72px 160px 24px; }
+.estimate-help { position: relative; display: inline-flex; flex: 0 0 auto; }
+.estimate-help-button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+.estimate-help-button:hover,
+.estimate-help-button:focus-visible { border-color: var(--accent); color: var(--accent); outline: none; }
+.estimate-tooltip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 9px);
+  z-index: 20;
+  width: min(360px, 80vw);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--chip);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 35%);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 120ms ease-out, transform 120ms ease-out;
+  pointer-events: none;
+}
+.estimate-help:hover .estimate-tooltip:not([hidden]),
+.estimate-help:focus-within .estimate-tooltip:not([hidden]) { opacity: 1; transform: none; }
 #quote.is-closing { pointer-events: none; }
 
 .quote-mod {

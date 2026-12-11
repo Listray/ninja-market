@@ -9,6 +9,7 @@ const priceEl = document.querySelector("#quote-price");
 const goEl = document.querySelector("#quote-go");
 const spinEl = document.querySelector("#quote-spin");
 const resultEl = document.querySelector("#quote-result");
+const quoteDetailEl = document.querySelector("#quote-detail");
 const quoteErrorEl = document.querySelector("#quote-error");
 const saveEl = document.querySelector("#quote-save");
 const cancelEl = document.querySelector("#quote-cancel");
@@ -29,6 +30,7 @@ const createErrorEl = document.querySelector("#create-error");
 const createSubmitEl = document.querySelector("#create-submit");
 const createQuoteEl = document.querySelector("#create-quote");
 const createPriceEl = document.querySelector("#create-price");
+const createQuoteDetailEl = document.querySelector("#create-quote-detail");
 const countFormat = new Intl.NumberFormat("ru-RU");
 const RANKS = 8;
 const POLARITIES = new Set(["madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"]);
@@ -41,6 +43,7 @@ const POLARITY_NAMES = {
   penjaga: "Пенджага",
   umbra: "Умбра",
 };
+const CONFIDENCE_NAMES = { low: "низкая", medium: "средняя", high: "высокая" };
 
 paintSkeletonCards(boardEl, 6);
 
@@ -232,6 +235,7 @@ function openQuote(row, priceNode, card) {
   fitPriceInput();
   openEstimate = null;
   paintEstimate(null);
+  paintQuoteDetails(quoteDetailEl, null);
   goEl.textContent = "Оценить";
   goEl.title = "Получить оценку по похожим модам";
   showQuoteError("");
@@ -258,6 +262,7 @@ function clearQuote() {
   openPrice = null;
   openCard = null;
   openEstimate = null;
+  paintQuoteDetails(quoteDetailEl, null);
 }
 
 function animateQuote(open) {
@@ -321,6 +326,24 @@ function paintEstimate(estimate) {
   resultEl.appendChild(platinum);
 }
 
+function paintQuoteDetails(target, payload) {
+  if (!payload || !Number.isInteger(payload.estimate)) {
+    target.hidden = true;
+    target.textContent = "";
+    return;
+  }
+  const parts = [];
+  if (Number.isInteger(payload.low) && Number.isInteger(payload.high)) {
+    parts.push(`Диапазон: ${countFormat.format(payload.low)}–${countFormat.format(payload.high)} п.`);
+  }
+  if (CONFIDENCE_NAMES[payload.confidence]) {
+    parts.push(`Уверенность: ${CONFIDENCE_NAMES[payload.confidence]}.`);
+  }
+  if (Array.isArray(payload.explanation)) parts.push(...payload.explanation);
+  target.textContent = parts.join(" ");
+  target.hidden = !parts.length;
+}
+
 function showQuoteError(text) {
   quoteErrorEl.hidden = !text;
   quoteErrorEl.textContent = text;
@@ -362,6 +385,7 @@ goEl.addEventListener("click", async () => {
   goEl.disabled = true;
   spinEl.hidden = false;
   paintEstimate(null);
+  paintQuoteDetails(quoteDetailEl, null);
   showQuoteError("");
   try {
     const response = await fetch("/api/rivens/quote", {
@@ -377,6 +401,7 @@ goEl.addEventListener("click", async () => {
     }
     openEstimate = Number.isInteger(payload.estimate) && payload.estimate >= 1 ? payload.estimate : null;
     paintEstimate(openEstimate);
+    paintQuoteDetails(quoteDetailEl, payload);
     goEl.textContent = openEstimate == null ? "Оценить" : "Принять оценку";
     goEl.title = openEstimate == null
       ? "Получить оценку по похожим модам"
@@ -507,6 +532,7 @@ async function openCreate(row = null) {
   paintCreatePolarity();
   hideCreatePolarities();
   for (const input of createFormEl.querySelectorAll(".autocomplete > input")) input.dataset.slug = "";
+  paintQuoteDetails(createQuoteDetailEl, null);
   showCreateError("");
   createSubmitEl.disabled = true;
   createQuoteEl.disabled = true;
@@ -888,6 +914,7 @@ createQuoteEl.addEventListener("click", async () => {
   createQuoteEl.disabled = true;
   createSubmitEl.disabled = true;
   createQuoteEl.textContent = "Оценка…";
+  paintQuoteDetails(createQuoteDetailEl, null);
   showCreateError("");
   try {
     const response = await fetch("/api/rivens/quote-new", {
@@ -909,6 +936,7 @@ createQuoteEl.addEventListener("click", async () => {
       return;
     }
     createPriceEl.value = String(payload.estimate);
+    paintQuoteDetails(createQuoteDetailEl, payload);
   } catch (error) {
     showCreateError("Маркет не ответил");
   } finally {

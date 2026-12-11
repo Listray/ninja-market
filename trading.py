@@ -1286,6 +1286,10 @@ class TradeBook:
 
     def _ensure_status(self, token: str) -> str:
         """Пустая строка означает: цены не трогаем (офлайн или невидимость)."""
+        status = self._client.current_status(token)
+        if status:
+            self.note_status(status)
+            return "" if status in ("offline", "invisible") else status
         with self._lock:
             if self._status and time.monotonic() - self._status_at < 30:
                 return "" if self._status in ("offline", "invisible") else self._status

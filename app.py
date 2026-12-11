@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ducats import board, refresh
 from flip import FlipScanner
 from inbox import Inbox
-from market import MarketAuthError, MarketClient, MarketError, set_auth_error_handler, set_lane, SCHEDULER
+from market import MarketAuthError, MarketClient, MarketError, MarketWsSession, set_auth_error_handler, set_lane, SCHEDULER
 from orders import OrderScanner
 from session import Sessions
 from store import Store
@@ -83,10 +83,11 @@ profile_lock = threading.Lock()
 profile_cache: dict[str, tuple[float, dict]] = {}
 profile_transitions: set[str] = set()
 PROFILE_TTL = 30.0
+market_ws = MarketWsSession()
 # Хендлеры и ривены: короткий таймаут, мало попыток — юзер не должен ждать минуты.
-client = MarketClient(timeout=12.0, attempts=3)
+client = MarketClient(timeout=12.0, attempts=3, ws_session=market_ws)
 # Фоновые циклы модулей: терпеливее, но без бесконечного залипания.
-trade_client = MarketClient(timeout=25.0, attempts=4)
+trade_client = MarketClient(timeout=25.0, attempts=4, ws_session=market_ws)
 flip_client = MarketClient(timeout=25.0, attempts=4)
 vosfor_client = MarketClient(timeout=25.0, attempts=4)
 # Тяжёлый фон: сканер сотен позиций и обновление доски держат полный запас ретраев.
@@ -107,6 +108,7 @@ def _expire_market_token(token: str) -> None:
         profile_cache.pop(token, None)
         profile_transitions.discard(token)
     remaining = sessions.any_token()
+    client.ensure_status_session(remaining or "")
     trade.set_token(remaining)
     rivens.set_token(remaining or "")
 
@@ -341,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/logout":
             sessions.drop(self._cookie("nm_session"))
+            client.ensure_status_session(sessions.any_token() or "")
             trade.set_token(sessions.any_token())
             rivens.set_token(sessions.any_token() or "")
             self._send_json({"ok": True}, clear=True)
@@ -583,6 +586,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=401)
             return
         session_id = sessions.user(token, name, remember)
+        client.ensure_status_session(token)
         trade.set_token(token)
         trade.warmup()
         rivens.set_token(token)
@@ -606,6 +610,7 @@ class Handler(BaseHTTPRequestHandler):
         if public["kind"] != "user" or not session.get("token"):
             return public
         token = session["token"]
+        client.ensure_status_session(token)
         pending_status = trade.pending_status()
         with profile_lock:
             if pending_status:
@@ -629,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
         public["name"] = me.get("ingameName") or public["name"]
         public["pending"] = bool(pending_status)
         public["targetStatus"] = pending_status
-        public["status"] = self._presence(me)
+        public["status"] = client.current_status(token) or self._presence(me)
         public["avatar"] = avatar
         return public
 
@@ -725,6 +730,7 @@ class Handler(BaseHTTPRequestHandler):
         trade.set_token(session["token"])
         trade.warmup()
         rivens.set_token(session["token"])
+        client.ensure_status_session(session["token"])
         return session
 
     def _cookie(self, name: str) -> str | None:
@@ -844,6 +850,7 @@ def _resume_session() -> None:
         token = row.get("token")
         if token:
             print(f"Восстановлен вход: {row.get('name') or 'пользователь'}, прогреваю данные…", flush=True)
+            client.ensure_status_session(token)
             trade.set_token(token)
             trade.warmup()
             rivens.set_token(token)
@@ -860,6 +867,10 @@ def _initial_refresh() -> None:
         print(f"Данные не обновились: {payload['error']}", flush=True)
     else:
         print(f"Дуканатор готов, строк: {len(payload.get('rows', []))}", flush=True)
+
+
+def shutdown() -> None:
+    client.close_status_session()
 
 
 def start_server(open_browser: bool = True):
@@ -893,6 +904,7 @@ def main(open_browser: bool = True) -> None:
     except KeyboardInterrupt:
         print("\nОстановлено.")
     finally:
+        shutdown()
         server.server_close()
 
 

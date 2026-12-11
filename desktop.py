@@ -69,6 +69,7 @@ def main() -> None:
         logging.getLogger("desktop").exception("Не удалось открыть окно")
         _error("Не удалось открыть окно. Подробности записаны в desktop.log.")
     finally:
+        app.shutdown()
         server.shutdown()
         server.server_close()
 

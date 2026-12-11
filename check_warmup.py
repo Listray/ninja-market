@@ -72,6 +72,9 @@ class FakeMarket:
         self._sleep()
         return {"id": "u1", "status": "offline"}
 
+    def current_status(self, token):
+        return ""
+
     def my_orders(self, token):
         self._mark("my_orders")
         self._sleep()

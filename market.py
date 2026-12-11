@@ -264,9 +264,10 @@ def _find_name(value: object) -> str:
 
 
 class MarketClient:
-    def __init__(self, timeout: float = 45.0, attempts: int = 6) -> None:
+    def __init__(self, timeout: float = 45.0, attempts: int = 6, ws_session=None) -> None:
         self._timeout = timeout
         self._attempts = max(1, attempts)
+        self._ws_session = ws_session or MarketWsSession()
 
     def items(self) -> list[dict]:
         payload = self._get_json(f"{V2}/items")
@@ -410,16 +411,16 @@ class MarketClient:
         return data
 
     def set_status(self, token: str, status: str) -> None:
-        try:
-            _set_status_ws(token, status)
-        except MarketError as exc:
-            current = ""
-            try:
-                current = str(self.me(token).get("status") or "")
-            except MarketError:
-                raise exc from None
-            if current != status:
-                raise exc
+        self._ws_session.set_status(token, status)
+
+    def ensure_status_session(self, token: str) -> None:
+        self._ws_session.ensure_token(token)
+
+    def current_status(self, token: str) -> str:
+        return self._ws_session.current_status(token)
+
+    def close_status_session(self) -> None:
+        self._ws_session.close()
 
     def item(self, item_id: str) -> dict:
         payload = self._get_json(f"{V2}/item/{urllib.parse.quote(item_id)}")
@@ -548,34 +549,13 @@ class _Ws:
             try:
                 piece = self.sock.recv(max(4096, size - len(self.buf)))
             except TimeoutError:
-                return None
+                raise
             if not piece:
                 return None
             self.buf += piece
         data = bytes(self.buf[:size])
         del self.buf[:size]
         return data
-
-
-def _set_status_ws(token: str, status: str) -> None:
-    """Статус на маркете меняется командой сокета, не правкой профиля."""
-    sock = _ws_connect()
-    try:
-        _ws_send(sock, {"route": "@wfm|cmd/auth/signIn", "payload": {"token": token}, "id": _ws_id()})
-        auth = _ws_until(sock, "auth/signIn")
-        if auth.get("parameter") != "ok":
-            raise MarketError("Маркет не принял вход для смены статуса")
-        _ws_send(
-            sock,
-            {"route": "@wfm|cmd/status/set", "payload": {"status": status}, "id": _ws_id()},
-        )
-        _ws_until_status(sock, status)
-    finally:
-        try:
-            _ws_send_frame(sock, 0x8, b"")
-        except OSError:
-            pass
-        sock.close()
 
 
 def _ws_connect() -> _Ws:
@@ -633,29 +613,6 @@ def _ws_send_frame(sock: _Ws, opcode: int, payload: bytes) -> None:
     sock.sendall(head + mask + masked)
 
 
-def _ws_until_status(sock: _Ws, status: str) -> None:
-    """Команда подтверждается и ответом :ok, и событием, что статус уже встал."""
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        message = _ws_message(sock)
-        if message is None:
-            break
-        parsed = _ws_route(str(message.get("route") or ""))
-        if not parsed or parsed["path"] != "status/set":
-            continue
-        payload = message.get("payload")
-        if parsed["msg_type"] == "event":
-            got = payload.get("status") if isinstance(payload, dict) else None
-            if got in (None, status):
-                return
-            continue
-        if parsed["parameter"] == "ok":
-            return
-        if parsed["parameter"] == "error":
-            raise MarketError(_ws_error(payload) or "Маркет не сменил статус")
-    raise MarketError("Маркет не ответил на смену статуса")
-
-
 def _ws_message(sock: _Ws) -> dict | None:
     while True:
         frame = _ws_read(sock)
@@ -674,19 +631,6 @@ def _ws_message(sock: _Ws) -> dict | None:
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         return message if isinstance(message, dict) else None
-
-
-def _ws_until(sock: _Ws, path: str) -> dict:
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        message = _ws_message(sock)
-        if message is None:
-            break
-        parsed = _ws_route(str(message.get("route") or ""))
-        if parsed and parsed["path"] == path:
-            parsed["payload"] = message.get("payload")
-            return parsed
-    raise MarketError("Маркет не ответил на смену статуса")
 
 
 def _ws_read(sock: _Ws) -> tuple[int, bytes] | None:
@@ -744,3 +688,274 @@ def _ws_id() -> str:
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     raw = os.urandom(11)
     return "".join(alphabet[byte % len(alphabet)] for byte in raw)
+
+
+class MarketWsSession:
+    def __init__(self, connector=None) -> None:
+        self._connector = connector or _ws_connect
+        self._cond = threading.Condition()
+        self._op_lock = threading.Lock()
+        self._send_lock = threading.Lock()
+        self._sock = None
+        self._token = ""
+        self._generation = 0
+        self._connected = False
+        self._connecting = False
+        self._closed = True
+        self._status = ""
+        self._waiters: dict[str, dict] = {}
+
+    def ensure_token(self, token: str) -> None:
+        if not token:
+            self.close()
+            return
+        with self._op_lock:
+            self._prepare_token_locked(token)
+            self._start_connect_locked(token)
+
+    def current_status(self, token: str) -> str:
+        with self._cond:
+            if self._closed or self._token != token or not self._connected:
+                return ""
+            return self._status
+
+    def set_status(self, token: str, status: str) -> None:
+        last_error = None
+        for attempt in range(2):
+            try:
+                self._set_status_once(token, status)
+                return
+            except OSError as exc:
+                last_error = exc
+                if attempt:
+                    break
+        raise MarketError(f"Маркет не сменил статус: {last_error}")
+
+    def close(self) -> None:
+        with self._op_lock:
+            with self._cond:
+                self._closed = True
+                self._token = ""
+                self._status = ""
+            self._detach_locked("WebSocket-сессия закрыта")
+
+    def _prepare_token_locked(self, token: str) -> None:
+        with self._cond:
+            same = not self._closed and self._token == token
+        if same:
+            return
+        self._detach_locked("WebSocket-сессия сменила аккаунт")
+        with self._cond:
+            self._closed = False
+            self._token = token
+            self._status = ""
+
+    def _start_connect_locked(self, token: str) -> None:
+        with self._cond:
+            if (
+                self._closed
+                or self._token != token
+                or self._connected
+                or self._connecting
+            ):
+                return
+            self._connecting = True
+        threading.Thread(
+            target=self._connect_background,
+            args=(token,),
+            name="market-ws-connect",
+            daemon=True,
+        ).start()
+
+    def _connect_background(self, token: str) -> None:
+        delay = 1.0
+        try:
+            while True:
+                with self._cond:
+                    if self._closed or self._token != token or self._connected:
+                        return
+                try:
+                    self._ensure_connected(token)
+                    return
+                except MarketAuthError:
+                    return
+                except MarketError as exc:
+                    _log.warning("WebSocket Маркета: %s", exc)
+                    time.sleep(delay)
+                    delay = min(10.0, delay * 2)
+        finally:
+            with self._cond:
+                if self._token == token:
+                    self._connecting = False
+
+    def _ensure_connected(self, token: str):
+        with self._op_lock:
+            self._prepare_token_locked(token)
+            with self._cond:
+                if self._connected and self._sock is not None:
+                    return self._sock, self._generation
+            sock, initial_status = self._open(token)
+            with self._cond:
+                self._generation += 1
+                generation = self._generation
+                self._sock = sock
+                self._connected = True
+                self._status = initial_status
+                self._cond.notify_all()
+            reader = threading.Thread(
+                target=self._reader_loop,
+                args=(sock, generation, token),
+                name="market-ws-read",
+                daemon=True,
+            )
+            reader.start()
+            return sock, generation
+
+    def _open(self, token: str):
+        sock = self._connector()
+        try:
+            sock.sock.settimeout(15)
+            auth_id = _ws_id()
+            _ws_send(sock, {"route": "@wfm|cmd/auth/signIn", "payload": {"token": token}, "id": auth_id})
+            deadline = time.monotonic() + 15
+            initial_status = ""
+            while time.monotonic() < deadline:
+                message = _ws_message(sock)
+                if message is None:
+                    break
+                parsed = _ws_route(str(message.get("route") or ""))
+                if not parsed:
+                    continue
+                payload = message.get("payload")
+                if parsed["path"] == "status/set" and parsed["msg_type"] == "event" and isinstance(payload, dict):
+                    got = payload.get("status")
+                    if isinstance(got, str):
+                        initial_status = got
+                if parsed["path"] != "auth/signIn":
+                    continue
+                if parsed["parameter"] == "ok":
+                    sock.sock.settimeout(1.0)
+                    return sock, initial_status
+                raise MarketAuthError("Маркет не принял вход для WebSocket-сессии")
+            raise MarketError("Маркет не ответил на вход в WebSocket-сессию")
+        except MarketError:
+            sock.close()
+            raise
+        except (OSError, TimeoutError) as exc:
+            sock.close()
+            raise MarketError(f"Маркет не открыл WebSocket-сессию: {exc}") from exc
+
+    def _set_status_once(self, token: str, status: str) -> None:
+        sock, generation = self._ensure_connected(token)
+        message_id = _ws_id()
+        waiter = {"target": status, "done": False, "error": ""}
+        with self._cond:
+            self._waiters[message_id] = waiter
+        try:
+            with self._send_lock:
+                _ws_send(
+                    sock,
+                    {"route": "@wfm|cmd/status/set", "payload": {"status": status}, "id": message_id},
+                )
+        except OSError:
+            with self._cond:
+                self._waiters.pop(message_id, None)
+            self._drop(sock, generation, token)
+            raise
+        deadline = time.monotonic() + 15
+        with self._cond:
+            while not waiter["done"]:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self._waiters.pop(message_id, None)
+                    raise MarketError("Маркет не ответил на смену статуса")
+                self._cond.wait(left)
+            if waiter["error"]:
+                raise MarketError(waiter["error"])
+
+    def _reader_loop(self, sock, generation: int, token: str) -> None:
+        last_ping = time.monotonic()
+        try:
+            while True:
+                try:
+                    message = _ws_message(sock)
+                except TimeoutError:
+                    with self._cond:
+                        alive = self._connected and self._sock is sock and self._generation == generation
+                    if not alive:
+                        return
+                    now = time.monotonic()
+                    if now - last_ping >= 30:
+                        with self._send_lock:
+                            _ws_send_frame(sock, 0x9, b"")
+                        last_ping = now
+                    continue
+                if message is None:
+                    return
+                self._dispatch(sock, generation, message)
+        except OSError:
+            return
+        finally:
+            self._drop(sock, generation, token)
+
+    def _dispatch(self, sock, generation: int, message: dict) -> None:
+        parsed = _ws_route(str(message.get("route") or ""))
+        if not parsed or parsed["path"] != "status/set":
+            return
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        status = payload.get("status")
+        with self._cond:
+            if self._sock is not sock or self._generation != generation:
+                return
+            if isinstance(status, str) and status:
+                self._status = status
+            if parsed["msg_type"] == "event":
+                for message_id, waiter in list(self._waiters.items()):
+                    if waiter["target"] == status:
+                        waiter["done"] = True
+                        self._waiters.pop(message_id, None)
+            elif parsed["parameter"] == "ok":
+                waiter = self._waiters.pop(str(message.get("id") or ""), None)
+                if waiter:
+                    waiter["done"] = True
+            elif parsed["parameter"] == "error":
+                waiter = self._waiters.pop(str(message.get("id") or ""), None)
+                if waiter:
+                    waiter["error"] = _ws_error(payload) or "Маркет не сменил статус"
+                    waiter["done"] = True
+            self._cond.notify_all()
+
+    def _drop(self, sock, generation: int, token: str) -> None:
+        reconnect = False
+        with self._cond:
+            if self._sock is sock and self._generation == generation:
+                self._sock = None
+                self._connected = False
+                for waiter in self._waiters.values():
+                    waiter["error"] = "WebSocket-соединение с Маркетом разорвано"
+                    waiter["done"] = True
+                self._waiters.clear()
+                self._cond.notify_all()
+                reconnect = not self._closed and self._token == token
+        if reconnect:
+            with self._op_lock:
+                self._start_connect_locked(token)
+
+    def _detach_locked(self, message: str) -> None:
+        with self._cond:
+            sock = self._sock
+            self._sock = None
+            self._connected = False
+            self._generation += 1
+            for waiter in self._waiters.values():
+                waiter["error"] = message
+                waiter["done"] = True
+            self._waiters.clear()
+            self._cond.notify_all()
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass

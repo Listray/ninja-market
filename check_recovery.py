@@ -57,6 +57,9 @@ print("2. предмет, тип, ранги, количество, группа
 
 
 class NoCallsMarket:
+    def current_status(self, token):
+        return ""
+
     def __getattr__(self, name):
         raise AssertionError(f"неожиданный запрос к маркету: {name}")
 
@@ -109,9 +112,13 @@ class CreateMarket:
         self.mine = [dict(row) for row in mine]
         self.created_id = created_id
         self.bodies = []
+        self.ws_status = ""
 
     def me(self, token):
         return {"id": "user", "status": "offline"}
+
+    def current_status(self, token):
+        return self.ws_status
 
     def my_orders(self, token):
         return [dict(row) for row in self.mine]
@@ -239,6 +246,12 @@ with create_trade._lock:
     create_trade._intent = ""
 print("4.3. ожидание длится весь фоновый переход, а не только постановку задачи — ок")
 
+sculpture_market.ws_status = "ingame"
+assert create_trade._ensure_status("token") == "ingame"
+assert create_trade.known_status() == "ingame"
+sculpture_market.ws_status = ""
+print("4.4. подтверждённый WebSocket-статус имеет приоритет в очереди — ок")
+
 session_store = Store(root / "sessions.db")
 session_manager = Sessions(session_store)
 session_id = session_manager.user("expired-token", "Тест", True)
@@ -278,6 +291,8 @@ print("6. только подтверждённый HTTP 401 инициируе�
 
 import app
 
+assert app.client._ws_session is app.trade_client._ws_session
+
 server = app.QuietServer((app.HOST, 0), app.Handler)
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
@@ -305,6 +320,19 @@ class FakeProfileMarket:
     calls = []
     status_entered = None
     status_release = None
+    ws_status = ""
+
+    @classmethod
+    def ensure_status_session(cls, token):
+        pass
+
+    @classmethod
+    def current_status(cls, token):
+        return cls.ws_status
+
+    @classmethod
+    def close_status_session(cls):
+        pass
 
     @classmethod
     def me(cls, token):
@@ -325,6 +353,18 @@ class FakeProfileMarket:
 
 
 app.client = FakeProfileMarket()
+ws_priority_id = app.sessions.user("ws-priority-token", "Тест", True)
+FakeProfileMarket.presence = "offline"
+FakeProfileMarket.ws_status = "ingame"
+status, _headers, body = request("/api/me", ws_priority_id)
+assert status == 200 and json.loads(body)["status"] == "ingame"
+FakeProfileMarket.ws_status = ""
+with app.profile_lock:
+    app.profile_cache.pop("ws-priority-token", None)
+    app.profile_transitions.discard("ws-priority-token")
+app.sessions.drop(ws_priority_id)
+print("6.1. профиль предпочитает подтверждённый WebSocket-статус REST-ответу — ок")
+
 FakeProfileMarket.error = MarketError("Нет сети")
 network_id = app.sessions.user("network-token", "Тест", True)
 status, headers, body = request("/api/me", network_id)

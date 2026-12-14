@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import math
 import threading
 import time
 
-from market import MarketClient, MarketError, set_lane
+from market import MarketClient, MarketError, MarketRateLimitError, set_lane
+from riven_splicing import SPLICED_STATS
 
 MAX_RANK = 8
 RANK_PLATINUM = 16
@@ -17,12 +19,26 @@ MIN_STAT_SUPPORT = 3
 ONLINE = {"online", "ingame"}
 BOOK_SECONDS = 90
 REFRESH_SECONDS = 150
+ROLL_HELPER_CACHE_SECONDS = 120
+ROLL_HELPER_RETRY_SECONDS = (5.0, 15.0, 30.0)
 POLARITIES = {"madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"}
 
 
+class _TaskCancelled(Exception):
+    pass
+
+
+def _task_id(value: object) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
 class RivenBook:
-    def __init__(self, client: MarketClient) -> None:
+    def __init__(self, client: MarketClient, inbox=None) -> None:
         self._client = client
+        self._inbox = inbox
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._token: str | None = None
@@ -37,9 +53,16 @@ class RivenBook:
         self._rows: list[dict] | None = None
         self._loaded_at = 0.0
         self._error = ""
+        self._tasks: dict[int, dict] = {}
+        self._task_queue: list[int] = []
+        self._task_id = 0
+        self._task_cond = threading.Condition()
+        self._roll_helper_cache: dict[str, tuple[float, dict]] = {}
+        self._roll_helper_refreshes: dict[tuple, tuple[float, dict | None]] = {}
         self._warm_done = 0
         self._warm_total = 3
         threading.Thread(target=self._loop, name="rivens", daemon=True).start()
+        threading.Thread(target=self._task_loop, name="riven-tasks", daemon=True).start()
 
     def set_token(self, token: str) -> None:
         with self._lock:
@@ -94,6 +117,265 @@ class RivenBook:
                 "attributes": [dict(row) for row in attributes],
                 "polarities": sorted(POLARITIES),
             }
+
+    def roll_helper_start(self, payload: dict) -> dict:
+        try:
+            self._ensure_names()
+        except MarketError as exc:
+            return {"error": str(exc)}
+        weapon_slug = payload.get("weapon")
+        with self._lock:
+            weapon = self._weapon_data.get(weapon_slug) if isinstance(weapon_slug, str) else None
+            if weapon is None:
+                return {"error": "Выберите оружие из списка"}
+            tasks = _roll_helper_tasks(weapon, self._attribute_data)
+            cached = self._roll_helper_cache.get(weapon_slug)
+            weapon_name = self._weapons.get(weapon_slug, weapon_slug)
+        with self._task_cond:
+            for task in self._tasks.values():
+                if task["kind"] == "roll-helper" and task["weapon"] == weapon_slug and self._task_running_locked(task):
+                    return self._task_snapshot_locked(task)
+        origin = {"type": "roll-helper", "weapon": weapon_slug, "weaponName": weapon_name}
+        if cached and time.monotonic() - cached[0] < ROLL_HELPER_CACHE_SECONDS:
+            return self._enqueue_task("roll-helper", origin, {"weapon": weapon_slug, "tasks": tasks}, len(tasks) + 1, result=copy.deepcopy(cached[1]))
+        return self._enqueue_task("roll-helper", origin, {"weapon": weapon_slug, "tasks": tasks}, len(tasks) + 1)
+
+    def roll_helper_status(self, job_id: object) -> dict:
+        return self.task_status(job_id)
+
+    def roll_helper_cancel(self, job_id: object) -> dict:
+        with self._task_cond:
+            task = self._tasks.get(_task_id(job_id))
+            if task:
+                task["cancel"].set()
+                task["status"] = "cancelled"
+                self._task_cond.notify_all()
+        return {"ok": True}
+
+    def roll_helper_refresh(self, payload: dict) -> dict:
+        try:
+            self._ensure_names()
+        except MarketError as exc:
+            return {"error": str(exc)}
+        weapon = payload.get("weapon")
+        kind = payload.get("kind")
+        slug = payload.get("slug")
+        with self._lock:
+            weapon_data = self._weapon_data.get(weapon) if isinstance(weapon, str) else None
+            specs = _roll_helper_tasks(weapon_data, self._attribute_data) if weapon_data else []
+            spec = next((row for row in specs if row[0] == kind and row[1] == slug), None)
+            cached = self._roll_helper_cache.get(weapon)
+        if spec is None:
+            return {"error": "Характеристика несовместима с этим оружием"}
+        _kind, _slug, name = spec
+        try:
+            auctions = self._client.riven_auctions(weapon, [slug] if kind == "positive" else [], slug if kind == "negative" else "")
+        except MarketError as exc:
+            return {"error": str(exc)}
+        prices = _roll_helper_prices(auctions, slug, kind)
+        stat = {
+            "slug": slug,
+            "name": name,
+            "median": _round(_percentile(prices, 0.5)),
+            "count": len(prices),
+        } if prices else None
+        now = time.monotonic()
+        with self._task_cond:
+            result = copy.deepcopy(cached[1]) if cached else None
+            if result is None:
+                candidates = [task for task in self._tasks.values() if task["kind"] == "roll-helper" and task["weapon"] == weapon and task["result"]]
+                if candidates:
+                    result = copy.deepcopy(candidates[-1]["result"])
+            result = _roll_helper_with_stat(result, kind, slug, stat)
+            for task in self._tasks.values():
+                if task["kind"] == "roll-helper" and task["weapon"] == weapon and task["result"]:
+                    task["result"] = _roll_helper_with_stat(task["result"], kind, slug, stat)
+        with self._lock:
+            self._roll_helper_cache[weapon] = (now, copy.deepcopy(result))
+            self._roll_helper_refreshes[(weapon, kind, slug)] = (now, copy.deepcopy(stat))
+            self._searches[(weapon, tuple([slug]) if kind == "positive" else (), slug if kind == "negative" else "")] = (now, auctions)
+        return {"ok": True, "weapon": weapon, "kind": kind, "slug": slug, "stat": stat, **result}
+
+    def tasks(self) -> list[dict]:
+        with self._task_cond:
+            ordered = sorted(self._tasks.values(), key=lambda task: (not self._task_running_locked(task), -task["id"]))
+            return [self._task_snapshot_locked(task) for task in ordered[:20]]
+
+    def task_status(self, job_id: object) -> dict:
+        with self._task_cond:
+            task = self._tasks.get(_task_id(job_id))
+            if not task:
+                return {"error": "Задача не найдена"}
+            return self._task_snapshot_locked(task)
+
+    def _enqueue_task(self, kind: str, origin: dict, payload: dict, total: int, result: dict | None = None) -> dict:
+        with self._task_cond:
+            self._task_id += 1
+            task = {
+                "id": self._task_id,
+                "kind": kind,
+                "origin": copy.deepcopy(origin),
+                "payload": payload,
+                "weapon": payload.get("weapon", ""),
+                "status": "done" if result is not None else "queued",
+                "done": total if result is not None else 0,
+                "total": total,
+                "error": "",
+                "notice": "",
+                "result": copy.deepcopy(result),
+                "started": time.monotonic(),
+                "cancel": threading.Event(),
+            }
+            self._tasks[task["id"]] = task
+            if result is None:
+                self._task_queue.append(task["id"])
+                self._task_queue.sort(key=lambda task_id: (self._tasks[task_id]["kind"] == "roll-helper", task_id))
+                self._task_cond.notify_all()
+            return self._task_snapshot_locked(task)
+
+    def _task_running_locked(self, task: dict) -> bool:
+        return task["status"] in ("queued", "running")
+
+    def _task_snapshot_locked(self, task: dict) -> dict:
+        snapshot = {
+            "id": task["id"],
+            "kind": task["kind"],
+            "weapon": task["weapon"],
+            "status": task["status"],
+            "running": self._task_running_locked(task),
+            "doneCount": task["done"],
+            "total": task["total"],
+            "error": task["error"],
+            "notice": task["notice"],
+            "origin": copy.deepcopy(task["origin"]),
+            "result": copy.deepcopy(task["result"]),
+        }
+        if task["kind"] == "roll-helper" and task["result"]:
+            snapshot.update(copy.deepcopy(task["result"]))
+        return snapshot
+
+    def _task_loop(self) -> None:
+        set_lane("interactive")
+        while True:
+            with self._task_cond:
+                while not self._task_queue:
+                    self._task_cond.wait()
+                task_id = self._task_queue.pop(0)
+                task = self._tasks[task_id]
+                if task["status"] == "cancelled":
+                    continue
+                task["status"] = "running"
+            try:
+                if task["kind"] == "roll-helper":
+                    result = self._roll_helper_analyze(task)
+                else:
+                    result = self._valuation_analyze(task)
+            except _TaskCancelled:
+                continue
+            except MarketError as exc:
+                result = None
+                with self._task_cond:
+                    task["error"] = str(exc)
+                    task["notice"] = ""
+            if task["kind"] == "roll-helper" and result is not None:
+                result = self._merge_roll_helper_refreshes(task, result)
+            with self._task_cond:
+                if task["status"] == "cancelled":
+                    continue
+                task["result"] = result
+                task["status"] = "error" if task["error"] else "done"
+                task["done"] = task["total"] if result is not None else task["done"]
+                snapshot = self._task_snapshot_locked(task)
+            if task["kind"] == "roll-helper" and result is not None:
+                with self._lock:
+                    self._roll_helper_cache[task["weapon"]] = (time.monotonic(), copy.deepcopy(result))
+            self._notify_task(snapshot)
+
+    def _notify_task(self, task: dict) -> None:
+        if not self._inbox:
+            return
+        failed = bool(task["error"])
+        if task["kind"] == "roll-helper":
+            title = "Сбор цен статов не завершён" if failed else "Цены статов собраны"
+            body = task["origin"].get("weaponName") or task["weapon"]
+        else:
+            title = "Оценка разлома не завершена" if failed else "Оценка разлома готова"
+            result = task.get("result") or {}
+            estimate = result.get("estimate")
+            body = task["origin"].get("label") or "Оценка разлома"
+            if isinstance(estimate, int):
+                body = f"{body}: {estimate} п."
+        if failed:
+            body = f"{body}. {task['error']}"
+        self._inbox.push(title, body, href=f"/rivens?task={task['id']}", key=f"riven-task-{task['id']}")
+
+    def _check_task(self, task: dict) -> None:
+        if task["cancel"].is_set() or task["status"] == "cancelled":
+            raise _TaskCancelled()
+
+    def _task_search(self, task: dict, weapon: str, positives: list[str], negative: str, label: str) -> list:
+        retry = 0
+        while True:
+            self._check_task(task)
+            try:
+                return self._search(weapon, positives, negative)
+            except MarketRateLimitError:
+                if retry >= len(ROLL_HELPER_RETRY_SECONDS):
+                    raise
+                delay = ROLL_HELPER_RETRY_SECONDS[retry]
+                retry += 1
+                with self._task_cond:
+                    task["notice"] = f"Лимит маркета: повтор «{label}» через {delay:g} с."
+                if task["cancel"].wait(delay):
+                    raise _TaskCancelled()
+                with self._task_cond:
+                    task["notice"] = ""
+
+    def _merge_roll_helper_refreshes(self, task: dict, result: dict) -> dict:
+        with self._lock:
+            refreshed = [
+                (kind, slug, stat)
+                for (weapon, kind, slug), (created, stat) in self._roll_helper_refreshes.items()
+                if weapon == task["weapon"] and created >= task["started"]
+            ]
+        for kind, slug, stat in refreshed:
+            result = _roll_helper_with_stat(result, kind, slug, stat)
+        return result
+
+    def _roll_helper_analyze(self, task: dict) -> dict:
+        weapon = task["payload"]["weapon"]
+        specs = task["payload"]["tasks"]
+        results = {(kind, slug): None for kind, slug, _name in specs}
+        resolved = set()
+        auctions = self._task_search(task, weapon, [], "", "все моды оружия")
+        complete = len(auctions) < 100
+        while True:
+            for kind, slug, name in specs:
+                if results[(kind, slug)] is not None:
+                    continue
+                prices = _roll_helper_prices(auctions, slug, kind)
+                if prices:
+                    results[(kind, slug)] = {
+                        "slug": slug,
+                        "name": name,
+                        "median": _round(_percentile(prices, 0.5)),
+                        "count": len(prices),
+                    }
+                    resolved.add((kind, slug))
+            if complete:
+                resolved = set(results)
+            with self._task_cond:
+                task["done"] = min(task["total"], task["done"] + 1)
+                task["result"] = _roll_helper_result(results)
+            pending = [spec for spec in specs if (spec[0], spec[1]) not in resolved]
+            if not pending:
+                with self._task_cond:
+                    task["done"] = task["total"]
+                    return _roll_helper_result(results)
+            kind, slug, name = pending[0]
+            auctions = self._task_search(task, weapon, [slug] if kind == "positive" else [], slug if kind == "negative" else "", name)
+            resolved.add((kind, slug))
+            complete = False
 
     def create(self, token: str, payload: dict, replace_id: str = "") -> dict:
         if replace_id:
@@ -206,9 +488,14 @@ class RivenBook:
             stats.append({"positive": positive, "value": value, "url_name": slug})
         if positive_count not in (2, 3) or negative_count > 1 or negative_count != len(stats) - positive_count:
             return {"error": "Нужны две или три положительные характеристики и не более одной отрицательной"}
+        spliced = [stat for stat in stats if stat["url_name"] in SPLICED_STATS]
+        if any(not stat["positive"] for stat in spliced):
+            return {"error": "Комбинированная характеристика может быть только положительной"}
+        if len(spliced) > 1:
+            return {"error": "На моде разлома может быть только одна комбинированная характеристика"}
         return weapon, stats, attributes
 
-    def quote_new(self, token: str, payload: dict) -> dict:
+    def _new_quote_row(self, payload: dict) -> dict:
         prepared = self._prepare_stats(payload)
         if isinstance(prepared, dict):
             return prepared
@@ -216,7 +503,7 @@ class RivenBook:
         rank = _integer(payload.get("rank"), 0, MAX_RANK)
         if rank is None:
             return {"error": "Ранг мода — целое число от 0 до 8"}
-        row = {
+        return {
             "id": "",
             "weaponSlug": weapon["slug"],
             "positives": [attributes[stat["url_name"]]["name"] for stat in stats if stat["positive"]],
@@ -226,10 +513,50 @@ class RivenBook:
             "maxRank": rank == MAX_RANK,
             "rollKind": sum(stat["positive"] for stat in stats) == 3 and any(not stat["positive"] for stat in stats),
         }
+
+    def quote_new(self, token: str, payload: dict) -> dict:
+        row = self._new_quote_row(payload)
+        if "error" in row:
+            return row
         try:
             book = self._book(row["weaponSlug"], [row])
         except MarketError as exc:
             return {"error": str(exc)}
+        return quote_info(row, book)
+
+    def valuation_start(self, token: str, payload: dict) -> dict:
+        auction_id = str(payload.get("id") or "")
+        source = str(payload.get("source") or "")
+        if auction_id:
+            row = self._remembered(auction_id)
+            if row is None:
+                self.set_token(token)
+                self._wake.set()
+                return {"error": "Данные ещё загружаются, попробуйте через пару секунд"}
+            origin = {"type": "price", "auctionId": auction_id, "row": _public(row)}
+            label = f"{row['weapon']} {row['roll']}".strip()
+        else:
+            draft = payload.get("draft") if isinstance(payload.get("draft"), dict) else payload
+            row = self._new_quote_row(draft)
+            if "error" in row:
+                return row
+            origin = {
+                "type": "advanced-edit" if source == "advanced-edit" else "create",
+                "draft": copy.deepcopy(draft),
+            }
+            label = f"{self._weapons.get(row['weaponSlug'], row['weaponSlug'])} {draft.get('name') or ''}".strip()
+        origin["label"] = label
+        if not row["rollKind"]:
+            try:
+                book = self._book(row["weaponSlug"], [row])
+            except MarketError as exc:
+                return {"error": str(exc)}
+            return {"fast": True, "result": quote_info(row, book)}
+        return self._enqueue_task("valuation", origin, {"row": row}, len(_queries([row])))
+
+    def _valuation_analyze(self, task: dict) -> dict:
+        row = task["payload"]["row"]
+        book = self._book(row["weaponSlug"], [row], task=task)
         return quote_info(row, book)
 
     def quote_one(self, token: str, auction_id: str) -> dict:
@@ -345,7 +672,7 @@ class RivenBook:
             with self._lock:
                 self._error = str(exc)
 
-    def _book(self, weapon: str, rows: list[dict]) -> list[Offer]:
+    def _book(self, weapon: str, rows: list[dict], task: dict | None = None) -> list[Offer]:
         now = time.monotonic()
         signature = tuple(sorted(
             (tuple(sorted(row["positiveSlugs"])), row["negativeSlug"])
@@ -355,16 +682,47 @@ class RivenBook:
         with self._lock:
             cached = self._books.get(key)
             if cached and now - cached[0] < BOOK_SECONDS:
-                return cached[1]
+                offers = cached[1]
+        if cached and now - cached[0] < BOOK_SECONDS:
+            if task:
+                with self._task_cond:
+                    task["done"] = task["total"]
+            return offers
         found: dict[str, Offer] = {}
-        for positives, negative in _queries(rows):
-            for auction in self._search(weapon, positives, negative):
+
+        def fetch(positives: list[str], negative: str, label: str) -> list:
+            auctions = self._task_search(task, weapon, positives, negative, label) if task else self._search(weapon, positives, negative)
+            for auction in auctions:
                 offer = _offer(auction)
                 if offer:
                     found[offer.id] = offer
+            if task:
+                with self._task_cond:
+                    task["done"] = min(task["total"], task["done"] + 1)
+            return auctions
+
+        if len(rows) != 1 or not rows[0]["rollKind"]:
+            fetch([], "", "база переролла")
+        else:
+            row = rows[0]
+            broad = fetch([], "", "база переролла")
+            exact_covered = len(broad) < 100
+            if not exact_covered:
+                names = dict(zip(row["positiveSlugs"], row["positives"]))
+                for slug in row["positiveSlugs"]:
+                    auctions = fetch([slug], "", names.get(slug, slug))
+                    exact_covered = exact_covered or len(auctions) < 100
+                if row["negativeSlug"]:
+                    auctions = fetch([], row["negativeSlug"], row["negative"])
+                    exact_covered = exact_covered or len(auctions) < 100
+                if not exact_covered:
+                    fetch(sorted(row["positiveSlugs"]), row["negativeSlug"], "точный набор")
         offers = list(found.values())
         with self._lock:
             self._books[key] = (time.monotonic(), offers)
+        if task:
+            with self._task_cond:
+                task["done"] = task["total"]
         return offers
 
     def _search(self, weapon: str, positives: list[str], negative: str) -> list:
@@ -479,6 +837,56 @@ class RivenBook:
                     }
 
 
+def _roll_helper_tasks(weapon: dict, attributes: dict[str, dict]) -> list[tuple]:
+    tasks = []
+    for stat in sorted(attributes.values(), key=lambda row: row["name"].casefold()):
+        if stat["exclusiveTo"] and weapon["rivenType"] not in stat["exclusiveTo"]:
+            continue
+        if not stat["negativeOnly"]:
+            tasks.append(("positive", stat["slug"], stat["name"]))
+        if not stat["positiveOnly"]:
+            tasks.append(("negative", stat["slug"], stat["name"]))
+    return tasks
+
+
+def _roll_helper_prices(auctions: list[dict], slug: str, kind: str) -> list[int]:
+    prices = []
+    seen = set()
+    for auction in auctions:
+        offer = _offer(auction)
+        if not offer or not offer.roll or offer.price == 1 or offer.id in seen:
+            continue
+        if kind == "positive" and slug not in offer.positives:
+            continue
+        if kind == "negative" and offer.negative != slug:
+            continue
+        seen.add(offer.id)
+        prices.append(offer.price)
+    return sorted(prices)
+
+
+def _roll_helper_order(row: dict) -> tuple:
+    median = row["median"]
+    return (median is None, -median if median is not None else 0, row["name"].casefold())
+
+
+def _roll_helper_result(results: dict[tuple, dict | None]) -> dict:
+    return {
+        "positives": sorted((row for (kind, _slug), row in results.items() if kind == "positive" and row), key=_roll_helper_order),
+        "negatives": sorted((row for (kind, _slug), row in results.items() if kind == "negative" and row), key=_roll_helper_order),
+    }
+
+
+def _roll_helper_with_stat(result: dict | None, kind: str, slug: str, stat: dict | None) -> dict:
+    updated = copy.deepcopy(result) if result else {"positives": [], "negatives": []}
+    key = "positives" if kind == "positive" else "negatives"
+    rows = [row for row in updated.get(key, []) if row["slug"] != slug]
+    if stat:
+        rows.append(stat)
+    updated[key] = sorted(rows, key=_roll_helper_order)
+    return updated
+
+
 def _integer(value: object, minimum: int, maximum: int) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
         return None
@@ -522,6 +930,15 @@ def quote(row: dict, book: list[Offer]) -> tuple[int | None, str]:
 
 
 def quote_info(row: dict, book: list[Offer]) -> dict:
+    if len(SPLICED_STATS.intersection(row["positiveSlugs"])) > 1:
+        return {
+            "estimate": None,
+            "kind": "",
+            "low": None,
+            "high": None,
+            "confidence": "low",
+            "explanation": ["На моде разлома не может быть больше одной комбинированной характеристики."],
+        }
     others = [offer for offer in book if offer.id != row["id"]]
     bonus = RANK_PLATINUM if row["maxRank"] else 0
     fodder = [offer for offer in others if not offer.roll]
@@ -638,6 +1055,7 @@ def _quality_error(model: dict | None, positives: frozenset[str], negative: str)
     acceptable_floor = max(ACCEPTABLE_STAT, peak / 3)
     strong = 0
     acceptable = 0
+    strong_spliced = False
     for slug in positives:
         key = "+" + slug
         if support.get(key, 0) < MIN_STAT_SUPPORT:
@@ -647,11 +1065,16 @@ def _quality_error(model: dict | None, positives: frozenset[str], negative: str)
             acceptable += 1
         if value >= strong_floor:
             strong += 1
-    if strong < 2 or acceptable < 3:
-        return (
-            f"Сильных плюсов: {strong} из 3, приемлемых: {acceptable} из 3. "
-            "Нужны два сильных и третий приемлемый; минус не компенсирует слабый набор."
+            if slug in SPLICED_STATS:
+                strong_spliced = True
+    required_strong = 1 if strong_spliced else 2
+    if strong < required_strong or acceptable < 3:
+        rule = (
+            "При сильной комбинированной характеристике нужны ещё два приемлемых плюса."
+            if strong_spliced
+            else "Нужны два сильных и третий приемлемый; минус не компенсирует слабый набор."
         )
+        return f"Сильных плюсов: {strong} из 3, приемлемых: {acceptable} из 3. {rule}"
     negative_key = "+" + negative
     if support.get(negative_key, 0) >= MIN_STAT_SUPPORT and coefficients.get(negative_key, 0.0) >= strong_floor:
         return "Минус по дорогому для этого оружия стату портит ценный ролл."
@@ -828,6 +1251,8 @@ def _offer(auction: dict) -> Offer | None:
             negative = slug
         else:
             positives.append(slug)
+    if negative in SPLICED_STATS or len(SPLICED_STATS.intersection(positives)) > 1:
+        return None
     price = buyout - RANK_PLATINUM if item.get("mod_rank") == MAX_RANK else buyout
     if price < 1:
         return None
@@ -884,6 +1309,7 @@ def _public(row: dict) -> dict:
         "polarity": row["polarity"],
         "price": row["price"],
         "visible": row["visible"],
+        "rollKind": row["rollKind"],
         "draft": {
             "weapon": row["weaponSlug"],
             "attributes": [dict(stat) for stat in row["attributes"]],

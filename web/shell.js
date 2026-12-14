@@ -21,24 +21,36 @@ dock.innerHTML = `
     <h2>Уведомления</h2>
     <div id="inbox-list"></div>
   </section>
+  <section id="tasks" class="inbox" hidden>
+    <h2>Задачи</h2>
+    <div id="tasks-list"></div>
+  </section>
   <section id="controls" class="inbox controls" hidden>
     <h2>Управление</h2>
     <div id="controls-list"></div>
   </section>
-  <button type="button" id="bell" class="bell" aria-label="Уведомления">
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z" fill="none" stroke="currentColor" stroke-width="2"></path>
-      <path d="M10 18a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2"></path>
-    </svg>
-    <span id="bell-badge" class="badge-dot" hidden></span>
-  </button>
-  <button type="button" id="controls-btn" class="bell" aria-label="Управление модулями">
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
-      <circle cx="16" cy="7" r="2.4" fill="none" stroke="currentColor" stroke-width="2"></circle>
-      <circle cx="10" cy="17" r="2.4" fill="none" stroke="currentColor" stroke-width="2"></circle>
-    </svg>
-  </button>
+  <div class="dock-actions">
+    <button type="button" id="bell" class="bell" aria-label="Уведомления">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z" fill="none" stroke="currentColor" stroke-width="2"></path>
+        <path d="M10 18a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="2"></path>
+      </svg>
+      <span id="bell-badge" class="badge-dot" hidden></span>
+    </button>
+    <button type="button" id="tasks-btn" class="bell" aria-label="Задачи">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 6h10M9 12h10M9 18h10M4 6h1M4 12h1M4 18h1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>
+      <span id="tasks-badge" class="badge-dot" hidden></span>
+    </button>
+    <button type="button" id="controls-btn" class="bell" aria-label="Управление модулями">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 7h10M18 7h2M4 17h4M12 17h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        <circle cx="16" cy="7" r="2.4" fill="none" stroke="currentColor" stroke-width="2"></circle>
+        <circle cx="10" cy="17" r="2.4" fill="none" stroke="currentColor" stroke-width="2"></circle>
+      </svg>
+    </button>
+  </div>
 `;
 document.body.appendChild(dock);
 
@@ -46,6 +58,10 @@ const toastEl = dock.querySelector("#toast");
 const inboxEl = dock.querySelector("#inbox");
 const listEl = dock.querySelector("#inbox-list");
 const badgeEl = dock.querySelector("#bell-badge");
+const tasksEl = dock.querySelector("#tasks");
+const tasksListEl = dock.querySelector("#tasks-list");
+const tasksBadgeEl = dock.querySelector("#tasks-badge");
+let taskItems = [];
 let items = [];
 let toastTimer = 0;
 let shownToast = "";
@@ -97,6 +113,7 @@ function setPanelOpen(panel, open) {
 dock.querySelector("#bell").addEventListener("click", () => {
   const opening = isPanelOpening(inboxEl);
   setPanelOpen(inboxEl, opening);
+  setPanelOpen(tasksEl, false);
   setPanelOpen(controlsEl, false);
   if (opening) renderList();
   else markAllRead();
@@ -110,7 +127,19 @@ dock.querySelector("#controls-btn").addEventListener("click", () => {
   const opening = isPanelOpening(controlsEl);
   setPanelOpen(controlsEl, opening);
   setPanelOpen(inboxEl, false);
+  setPanelOpen(tasksEl, false);
   if (opening) loadControls();
+});
+
+dock.querySelector("#tasks-btn").addEventListener("click", () => {
+  const opening = isPanelOpening(tasksEl);
+  setPanelOpen(tasksEl, opening);
+  setPanelOpen(inboxEl, false);
+  setPanelOpen(controlsEl, false);
+  if (opening) {
+    renderTasks();
+    refreshTasks();
+  }
 });
 
 async function loadControls() {
@@ -255,6 +284,62 @@ listEl.addEventListener("click", (event) => {
   }
 });
 
+async function refreshTasks() {
+  try {
+    const response = await fetch("/api/tasks");
+    if (!response.ok) return;
+    const payload = await response.json();
+    taskItems = payload.items || [];
+    tasksBadgeEl.hidden = !taskItems.some((task) => task.running);
+    if (!tasksEl.hidden) renderTasks();
+  } catch (error) {
+    return;
+  }
+}
+
+function renderTasks() {
+  tasksListEl.replaceChildren();
+  if (!taskItems.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "Пока нет задач.";
+    tasksListEl.appendChild(empty);
+    return;
+  }
+  const statusNames = { queued: "В очереди", running: "Выполняется", done: "Готово", error: "Ошибка", cancelled: "Отменено" };
+  for (const task of taskItems) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.taskId = task.id;
+    button.className = task.status === "done" ? "note is-read" : "note";
+    const title = document.createElement("strong");
+    title.textContent = task.kind === "roll-helper" ? "Сбор цен статов" : "Оценка разлома";
+    const body = document.createElement("span");
+    const label = task.origin?.label || task.origin?.weaponName || task.weapon || "Фоновая задача";
+    const status = statusNames[task.status] || task.status;
+    const progress = task.running ? ` · ${task.doneCount || 0}/${task.total || 0}` : "";
+    body.textContent = `${label} · ${status}${progress}`;
+    button.append(title, body);
+    tasksListEl.appendChild(button);
+  }
+}
+
+tasksListEl.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-task-id]");
+  if (button) openTaskLocation(button.dataset.taskId);
+});
+
+function openTaskLocation(id) {
+  const target = new URL(`/rivens?task=${encodeURIComponent(id)}`, location.origin);
+  setPanelOpen(tasksEl, false);
+  if (target.pathname === location.pathname) {
+    history.pushState({}, "", target.href);
+    window.dispatchEvent(new CustomEvent("ninja:task", { detail: id }));
+  } else {
+    location.href = target.href;
+  }
+}
+
 async function refreshInbox() {
   try {
     const response = await fetch("/api/notifications");
@@ -380,12 +465,22 @@ async function openItem(id) {
     body: JSON.stringify({ id }),
   });
   if (shownToast === id) sinkToast();
-  if (item.href) location.href = item.href;
-  else refreshInbox();
+  if (item.href) {
+    const target = new URL(item.href, location.origin);
+    const task = target.searchParams.get("task");
+    if (task && target.origin === location.origin && target.pathname === location.pathname) {
+      history.pushState({}, "", target.href);
+      window.dispatchEvent(new CustomEvent("ninja:task", { detail: task }));
+    } else {
+      location.href = item.href;
+    }
+  } else refreshInbox();
 }
 
 refreshInbox();
+refreshTasks();
 setInterval(refreshInbox, 4000);
+setInterval(refreshTasks, 2000);
 
 window.paintSkeletonRows = function (tbody, count, columns) {
   if (!tbody) return;

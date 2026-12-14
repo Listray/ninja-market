@@ -16,6 +16,17 @@ const cancelEl = document.querySelector("#quote-cancel");
 const editEl = document.querySelector("#quote-edit");
 const deleteEl = document.querySelector("#quote-delete");
 const newEl = document.querySelector("#new-riven");
+const rollHelperOpenEl = document.querySelector("#roll-helper-open");
+const rollHelperEl = document.querySelector("#roll-helper");
+const rollHelperCloseEl = document.querySelector("#roll-helper-close");
+const rollHelperWeaponEl = document.querySelector("#roll-helper-weapon");
+const rollHelperWeaponsEl = document.querySelector("#roll-helper-weapons");
+const rollHelperAnalyzeEl = document.querySelector("#roll-helper-analyze");
+const rollHelperProgressEl = document.querySelector("#roll-helper-progress");
+const rollHelperErrorEl = document.querySelector("#roll-helper-error");
+const rollHelperResultsEl = document.querySelector("#roll-helper-results");
+const rollHelperPositivesEl = document.querySelector("#roll-helper-positives");
+const rollHelperNegativesEl = document.querySelector("#roll-helper-negatives");
 const createEl = document.querySelector("#create");
 const createFormEl = document.querySelector("#create-form");
 const createTitleEl = document.querySelector("#create-title");
@@ -31,6 +42,14 @@ const createSubmitEl = document.querySelector("#create-submit");
 const createQuoteEl = document.querySelector("#create-quote");
 const createPriceEl = document.querySelector("#create-price");
 const createQuoteDetailEl = document.querySelector("#create-quote-detail");
+const valuationConfirmEl = document.querySelector("#valuation-confirm");
+const valuationConfirmCancelEl = document.querySelector("#valuation-confirm-cancel");
+const valuationConfirmGoEl = document.querySelector("#valuation-confirm-go");
+const valuationConfirmErrorEl = document.querySelector("#valuation-confirm-error");
+const valuationResultEl = document.querySelector("#valuation-result");
+const valuationResultTextEl = document.querySelector("#valuation-result-text");
+const valuationResultCloseEl = document.querySelector("#valuation-result-close");
+const valuationResultOpenEl = document.querySelector("#valuation-result-open");
 const countFormat = new Intl.NumberFormat("ru-RU");
 const RANKS = 8;
 const POLARITIES = new Set(["madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"]);
@@ -81,6 +100,15 @@ let creating = false;
 let editingRow = null;
 let loadPromise = null;
 let loadTimer = null;
+let rollHelperWired = false;
+let rollHelperTicket = 0;
+let rollHelperJobId = null;
+let rollHelperRunning = false;
+let rollHelperPollTimer = null;
+let rollHelperMotion = null;
+let valuationRequest = null;
+let valuationResultTask = null;
+const rivenCards = new Map();
 
 newEl.disabled = true;
 
@@ -111,6 +139,7 @@ async function loadRivens() {
       return;
     }
     newEl.disabled = false;
+    rollHelperOpenEl.disabled = false;
     const board = await response.json();
     errorEl.hidden = true;
     if (board.error) {
@@ -130,6 +159,7 @@ async function loadRivens() {
     statusEl.textContent = rows.length ? `${countFormat.format(rows.length)} на аукционе` : "";
     emptyEl.hidden = rows.length > 0;
     boardEl.replaceChildren();
+    rivenCards.clear();
     for (const row of rows) boardEl.appendChild(renderCard(row));
   } catch (error) {
     statusEl.textContent = "Ошибка загрузки";
@@ -146,6 +176,7 @@ function renderCard(row) {
   const built = renderMod(row);
   card.appendChild(built.frame);
   card.addEventListener("click", () => openQuote(row, built.price, card));
+  rivenCards.set(row.id, { row, priceNode: built.price, card });
   return card;
 }
 
@@ -259,7 +290,7 @@ function openQuote(row, priceNode, card) {
   openEstimate = null;
   paintEstimate(null);
   paintQuoteDetails(quoteDetailEl, null);
-  goEl.textContent = "Оценить";
+  goEl.textContent = row.rollKind ? "Начать оценку" : "Оценить";
   goEl.title = "Получить оценку по похожим модам";
   showQuoteError("");
   spinEl.hidden = true;
@@ -402,6 +433,10 @@ goEl.addEventListener("click", async () => {
     saveEl.click();
     return;
   }
+  if (openRow.rollKind) {
+    askValuation({ id: openRow.id, source: "price" });
+    return;
+  }
   const mine = ++ticket;
   const id = openRow.id;
   quoting = true;
@@ -498,6 +533,7 @@ deleteEl.addEventListener("click", async () => {
       return;
     }
     card.remove();
+    rivenCards.delete(row.id);
     const left = boardEl.children.length;
     statusEl.textContent = left ? `${countFormat.format(left)} на аукционе` : "";
     emptyEl.hidden = left > 0;
@@ -517,7 +553,10 @@ quoteEl.addEventListener("click", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if (!createEl.hidden) closeCreate();
+  if (!valuationConfirmEl.hidden) closeValuationConfirm();
+  else if (!valuationResultEl.hidden) valuationResultCloseEl.click();
+  else if (!rollHelperEl.hidden) closeRollHelper();
+  else if (!createEl.hidden) closeCreate();
   else if (!quoteEl.hidden) closeQuote();
 });
 
@@ -546,7 +585,270 @@ async function loadCreateOptions() {
   return optionsPromise;
 }
 
-async function openCreate(row = null) {
+async function openRollHelper() {
+  if (!rollHelperEl.hidden) return;
+  if (!quoteEl.hidden) closeQuote();
+  stopRollHelper();
+  collapseRollHelper();
+  rollHelperWeaponEl.value = "";
+  rollHelperWeaponEl.dataset.slug = "";
+  rollHelperAnalyzeEl.disabled = true;
+  rollHelperAnalyzeEl.textContent = "Загрузка справочников…";
+  rollHelperProgressEl.textContent = "";
+  rollHelperResultsEl.hidden = true;
+  showRollHelperError("");
+  rollHelperEl.hidden = false;
+  rollHelperWeaponEl.focus();
+  try {
+    await loadCreateOptions();
+    if (rollHelperEl.hidden) return;
+    if (!rollHelperWired) {
+      wireAutocomplete(rollHelperWeaponEl, rollHelperWeaponsEl,
+        () => createOptions.weapons.map((weapon) => ({ value: weapon.slug, label: weapon.name })),
+        rollHelperWeaponChanged);
+      rollHelperWired = true;
+    }
+    rollHelperAnalyzeEl.textContent = "Анализ";
+  } catch (error) {
+    if (rollHelperEl.hidden) return;
+    rollHelperAnalyzeEl.textContent = "Анализ";
+    showRollHelperError(error.message || "Не удалось загрузить справочники");
+  }
+}
+
+function closeRollHelper() {
+  if (rollHelperEl.hidden) return;
+  stopRollHelper();
+  rollHelperMotion?.cancel();
+  rollHelperMotion = null;
+  rollHelperWeaponEl.autocompleteHide?.();
+  rollHelperEl.hidden = true;
+  rollHelperOpenEl.focus();
+}
+
+function collapseRollHelper() {
+  rollHelperMotion?.cancel();
+  rollHelperMotion = null;
+  rollHelperEl.querySelector(".roll-helper-dialog").classList.remove("is-analysis");
+}
+
+function expandRollHelper() {
+  const dialog = rollHelperEl.querySelector(".roll-helper-dialog");
+  if (dialog.classList.contains("is-analysis")) return;
+  rollHelperMotion?.cancel();
+  const before = dialog.getBoundingClientRect();
+  dialog.classList.add("is-analysis");
+  const after = dialog.getBoundingClientRect();
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || typeof dialog.animate !== "function") return;
+  rollHelperMotion = dialog.animate([
+    { width: `${before.width}px`, height: `${before.height}px` },
+    { width: `${after.width}px`, height: `${after.height}px` },
+  ], { duration: 300, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+  rollHelperMotion.onfinish = () => {
+    rollHelperMotion = null;
+  };
+}
+
+function stopRollHelper() {
+  rollHelperTicket += 1;
+  clearTimeout(rollHelperPollTimer);
+  rollHelperPollTimer = null;
+  rollHelperRunning = false;
+  rollHelperJobId = null;
+}
+
+function rollHelperWeaponChanged() {
+  stopRollHelper();
+  collapseRollHelper();
+  rollHelperAnalyzeEl.disabled = !rollHelperWeaponEl.dataset.slug;
+  rollHelperProgressEl.textContent = "";
+  rollHelperResultsEl.hidden = true;
+  showRollHelperError("");
+}
+
+function showRollHelperError(text) {
+  rollHelperErrorEl.hidden = !text;
+  rollHelperErrorEl.textContent = text;
+}
+
+function paintRollHelperList(target, rows) {
+  const visible = rows.filter((row) => (row.count || 0) > 0);
+  if (!visible.length) {
+    if (target.children.length !== 1 || !target.firstElementChild?.dataset.empty) {
+      const empty = document.createElement("li");
+      empty.className = "roll-helper-empty";
+      empty.dataset.empty = "true";
+      empty.textContent = "Нет предложений";
+      target.replaceChildren(empty);
+    }
+    return;
+  }
+  const existing = new Map();
+  for (const item of target.children) {
+    if (item.dataset.slug) existing.set(item.dataset.slug, item);
+  }
+  const keep = new Set();
+  for (const [index, row] of visible.entries()) {
+    let item = existing.get(row.slug);
+    if (!item) {
+      item = document.createElement("li");
+      item.dataset.slug = row.slug;
+      const name = document.createElement("span");
+      name.className = "roll-helper-stat";
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "roll-helper-refresh";
+      refresh.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      const kind = target === rollHelperPositivesEl ? "positive" : "negative";
+      refresh.addEventListener("click", () => refreshRollHelperStat(row, kind, item, refresh));
+      const value = document.createElement("span");
+      value.className = "roll-helper-value";
+      value.appendChild(document.createTextNode(""));
+      const count = document.createElement("span");
+      count.className = "roll-helper-count";
+      value.appendChild(count);
+      item.append(name, refresh, value);
+    }
+    const name = item.querySelector(".roll-helper-stat");
+    if (name.textContent !== row.name) name.textContent = row.name;
+    const refresh = item.querySelector(".roll-helper-refresh");
+    refresh.title = `Обновить «${row.name}»`;
+    refresh.setAttribute("aria-label", `Обновить «${row.name}»`);
+    const value = item.querySelector(".roll-helper-value");
+    const medianText = Number.isInteger(row.median) ? `${countFormat.format(row.median)} п.` : "—";
+    if (value.firstChild.textContent !== medianText) value.firstChild.textContent = medianText;
+    const countText = `${countFormat.format(row.count || 0)} объявл.`;
+    const count = item.querySelector(".roll-helper-count");
+    if (count.textContent !== countText) count.textContent = countText;
+    const current = target.children[index];
+    if (current !== item) target.insertBefore(item, current || null);
+    keep.add(item);
+  }
+  for (const item of [...target.children]) {
+    if (!keep.has(item)) item.remove();
+  }
+}
+
+async function refreshRollHelperStat(row, kind, item, button) {
+  const weapon = rollHelperWeaponEl.dataset.slug;
+  if (!weapon || button.disabled) return;
+  button.disabled = true;
+  button.classList.add("is-spinning");
+  item.classList.add("is-refreshing");
+  try {
+    const response = await fetch("/api/rivens/roll-helper/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weapon, kind, slug: row.slug }),
+    });
+    const payload = await response.json();
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось обновить характеристику");
+    if (!rollHelperEl.hidden && rollHelperWeaponEl.dataset.slug === weapon) {
+      paintRollHelperList(rollHelperPositivesEl, payload.positives || []);
+      paintRollHelperList(rollHelperNegativesEl, payload.negatives || []);
+      showRollHelperError("");
+    }
+  } catch (error) {
+    if (!rollHelperEl.hidden && rollHelperWeaponEl.dataset.slug === weapon) {
+      showRollHelperError(error.message || "Не удалось обновить характеристику");
+    }
+  } finally {
+    if (item.isConnected) {
+      item.classList.remove("is-refreshing");
+      button.classList.remove("is-spinning");
+      button.disabled = false;
+    }
+  }
+}
+
+function paintRollHelper(payload) {
+  rollHelperRunning = Boolean(payload.running);
+  paintRollHelperList(rollHelperPositivesEl, payload.positives || []);
+  paintRollHelperList(rollHelperNegativesEl, payload.negatives || []);
+  rollHelperResultsEl.hidden = false;
+  const done = payload.doneCount || 0;
+  const total = payload.total || 0;
+  rollHelperProgressEl.textContent = rollHelperRunning
+    ? `Анализ: ${done} / ${total}`
+    : total > 0 && done >= total
+      ? `Готово: ${total} характеристик`
+      : `Остановлено: ${done} / ${total}`;
+  rollHelperAnalyzeEl.disabled = rollHelperRunning || !rollHelperWeaponEl.dataset.slug;
+  rollHelperAnalyzeEl.textContent = rollHelperRunning ? "Анализ…" : "Анализ";
+  showRollHelperError(payload.notice || payload.error || "");
+}
+
+async function startRollHelper() {
+  const weapon = rollHelperWeaponEl.dataset.slug;
+  if (!weapon || rollHelperRunning) return;
+  stopRollHelper();
+  const mine = ++rollHelperTicket;
+  rollHelperRunning = true;
+  rollHelperAnalyzeEl.disabled = true;
+  rollHelperAnalyzeEl.textContent = "Анализ…";
+  rollHelperProgressEl.textContent = "Подготовка анализа…";
+  expandRollHelper();
+  rollHelperResultsEl.hidden = false;
+  paintRollHelperList(rollHelperPositivesEl, []);
+  paintRollHelperList(rollHelperNegativesEl, []);
+  showRollHelperError("");
+  try {
+    const response = await fetch("/api/rivens/roll-helper/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weapon }),
+    });
+    const payload = await response.json();
+    if (mine !== rollHelperTicket) return;
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось запустить анализ");
+    rollHelperJobId = payload.id;
+    paintRollHelper(payload);
+    if (payload.running) rollHelperPollTimer = setTimeout(() => pollRollHelper(mine), 600);
+  } catch (error) {
+    if (mine !== rollHelperTicket) return;
+    rollHelperRunning = false;
+    rollHelperAnalyzeEl.disabled = false;
+    rollHelperAnalyzeEl.textContent = "Анализ";
+    rollHelperProgressEl.textContent = "";
+    showRollHelperError(error.message || "Не удалось запустить анализ");
+  }
+}
+
+async function pollRollHelper(mine) {
+  if (mine !== rollHelperTicket || rollHelperJobId == null) return;
+  try {
+    const response = await fetch("/api/rivens/roll-helper/status", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: rollHelperJobId }),
+    });
+    const payload = await response.json();
+    if (mine !== rollHelperTicket) return;
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || (payload.error && payload.id == null)) throw new Error(payload.error || "Не удалось получить анализ");
+    paintRollHelper(payload);
+    if (payload.running) rollHelperPollTimer = setTimeout(() => pollRollHelper(mine), 600);
+  } catch (error) {
+    if (mine !== rollHelperTicket) return;
+    rollHelperRunning = false;
+    rollHelperAnalyzeEl.disabled = false;
+    rollHelperAnalyzeEl.textContent = "Анализ";
+    showRollHelperError(error.message || "Связь с анализом потеряна");
+  }
+}
+
+async function openCreate(row = null, initialDraft = null) {
   if (creating || !createEl.hidden) return;
   editingRow = row;
   if (!quoteEl.hidden) closeQuote();
@@ -568,6 +870,8 @@ async function openCreate(row = null) {
     if (createEl.hidden) return;
     fillCreateOptions(options);
     if (row) fillCreateDraft(row.draft);
+    else if (initialDraft) fillCreateDraft(initialDraft);
+    refreshCreateQuoteText();
     createSubmitEl.disabled = false;
     createQuoteEl.disabled = false;
     createSubmitEl.textContent = row ? "Сохранить" : "Создать";
@@ -689,6 +993,7 @@ function fillCreateOptions(options) {
     }, () => {
       paintStatUnit(row);
       refreshRivenNames();
+      refreshCreateQuoteText();
     });
   }
   refreshStatOptions();
@@ -812,6 +1117,7 @@ function refreshStatOptions() {
     paintStatUnit(row);
   }
   refreshRivenNames();
+  refreshCreateQuoteText();
 }
 
 function paintStatUnit(row) {
@@ -907,7 +1213,173 @@ function createDraft() {
   return draft;
 }
 
+function isFullRollDraft(draft) {
+  const positives = draft.attributes.filter((stat) => stat.positive).length;
+  return positives === 3 && draft.attributes.some((stat) => !stat.positive);
+}
+
+function refreshCreateQuoteText() {
+  if (creating) return;
+  const positives = [...createFormEl.querySelectorAll('[data-positive="true"] .create-stat-name')]
+    .filter((input) => input.dataset.slug).length;
+  const negative = createFormEl.querySelector('[data-positive="false"] .create-stat-name').dataset.slug;
+  createQuoteEl.textContent = positives === 3 && negative ? "Начать оценку" : "Оценить";
+}
+
+createFormEl.addEventListener("input", refreshCreateQuoteText);
+createFormEl.addEventListener("change", refreshCreateQuoteText);
+
+function askValuation(request) {
+  valuationRequest = request;
+  valuationConfirmErrorEl.hidden = true;
+  valuationConfirmGoEl.disabled = false;
+  valuationConfirmEl.hidden = false;
+}
+
+function closeValuationConfirm() {
+  valuationConfirmEl.hidden = true;
+  valuationRequest = null;
+}
+
+async function startValuation() {
+  if (!valuationRequest) return;
+  const request = valuationRequest;
+  valuationConfirmGoEl.disabled = true;
+  valuationConfirmErrorEl.hidden = true;
+  try {
+    const response = await fetch("/api/rivens/valuation/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    const payload = await response.json();
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось начать оценку");
+    if (request.id) closeQuote();
+    else closeCreate(true);
+    closeValuationConfirm();
+  } catch (error) {
+    valuationConfirmErrorEl.textContent = error.message || "Не удалось начать оценку";
+    valuationConfirmErrorEl.hidden = false;
+    valuationConfirmGoEl.disabled = false;
+  }
+}
+
+async function openRivenTask(id) {
+  try {
+    const response = await fetch("/api/rivens/task", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    const task = await response.json();
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || task.error && !task.id) throw new Error(task.error || "Задача не найдена");
+    history.replaceState({}, "", "/rivens");
+    if (task.kind === "roll-helper") await showRollHelperTask(task);
+    else await showValuationTask(task);
+  } catch (error) {
+    errorEl.hidden = false;
+    errorEl.textContent = error.message || "Не удалось открыть результат задачи";
+  }
+}
+
+async function showRollHelperTask(task) {
+  await openRollHelper();
+  const weapon = createOptions.weapons.find((item) => item.slug === task.weapon);
+  if (!weapon) {
+    showRollHelperError("Оружие этой задачи отсутствует в справочнике");
+    return;
+  }
+  rollHelperWeaponEl.value = weapon.name;
+  rollHelperWeaponEl.dataset.slug = weapon.slug;
+  rollHelperAnalyzeEl.disabled = false;
+  expandRollHelper();
+  paintRollHelper(task);
+}
+
+async function showValuationTask(task) {
+  const origin = task.origin || {};
+  if ((origin.type === "create" || origin.type === "advanced-edit") && !createEl.hidden) {
+    let sameDraft = false;
+    try {
+      sameDraft = JSON.stringify(createDraft()) === JSON.stringify(origin.draft);
+    } catch (error) {
+      sameDraft = false;
+    }
+    if (!sameDraft) {
+      valuationResultTask = task;
+      const estimate = task.result?.estimate;
+      valuationResultTextEl.textContent = `${origin.label || "Оценка разлома"}. ${Number.isInteger(estimate) ? `Оценка: ${countFormat.format(estimate)} п.` : task.error || "Оценка недоступна"} Текущий черновик не изменён.`;
+      valuationResultEl.hidden = false;
+      return;
+    }
+  }
+  await openValuationOrigin(task);
+}
+
+async function openValuationOrigin(task) {
+  const origin = task.origin || {};
+  if (origin.type === "price") {
+    if (!createEl.hidden) closeCreate(true);
+    const current = rivenCards.get(origin.auctionId);
+    const row = current?.row || origin.row;
+    if (!row) {
+      showQuoteError("Исходный разлом больше не найден");
+      return;
+    }
+    openQuote(row, current?.priceNode || document.createElement("span"), current?.card || { remove() {} });
+    const estimate = task.result?.estimate;
+    openEstimate = Number.isInteger(estimate) ? estimate : null;
+    paintEstimate(openEstimate);
+    paintQuoteDetails(quoteDetailEl, task.result);
+    goEl.textContent = openEstimate == null ? "Начать оценку" : "Принять оценку";
+    showQuoteError(task.error || "");
+    return;
+  }
+  const draft = origin.draft;
+  if (!draft) return;
+  if (createEl.hidden) {
+    if (origin.type === "advanced-edit") await openCreate({ id: draft.replaceId, draft });
+    else await openCreate(null, draft);
+  }
+  const estimate = task.result?.estimate;
+  if (Number.isInteger(estimate)) createPriceEl.value = String(estimate);
+  paintQuoteDetails(createQuoteDetailEl, task.result);
+  showCreateError(task.error || "");
+}
+
+valuationConfirmCancelEl.addEventListener("click", closeValuationConfirm);
+valuationConfirmGoEl.addEventListener("click", startValuation);
+valuationResultCloseEl.addEventListener("click", () => {
+  valuationResultEl.hidden = true;
+  valuationResultTask = null;
+});
+valuationResultOpenEl.addEventListener("click", async () => {
+  const task = valuationResultTask;
+  valuationResultEl.hidden = true;
+  valuationResultTask = null;
+  if (!createEl.hidden) {
+    closeCreate(true);
+    await new Promise((resolve) => setTimeout(resolve, 160));
+  }
+  if (task) await openValuationOrigin(task);
+});
+window.addEventListener("ninja:task", (event) => openRivenTask(event.detail));
+
 newEl.addEventListener("click", () => openCreate());
+rollHelperOpenEl.addEventListener("click", openRollHelper);
+rollHelperCloseEl.addEventListener("click", closeRollHelper);
+rollHelperAnalyzeEl.addEventListener("click", startRollHelper);
+rollHelperEl.addEventListener("click", (event) => {
+  if (event.target === rollHelperEl) closeRollHelper();
+});
 editEl.addEventListener("click", () => {
   if (!openRow) return;
   if (!openRow.draft) {
@@ -931,6 +1403,10 @@ createQuoteEl.addEventListener("click", async () => {
     draft = createDraft();
   } catch (error) {
     showCreateError(error.message);
+    return;
+  }
+  if (isFullRollDraft(draft)) {
+    askValuation({ source: editingRow ? "advanced-edit" : "create", draft });
     return;
   }
   creating = true;
@@ -1019,3 +1495,5 @@ createFormEl.addEventListener("submit", async (event) => {
 });
 
 start();
+const taskFromUrl = new URLSearchParams(location.search).get("task");
+if (taskFromUrl) openRivenTask(taskFromUrl);

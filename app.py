@@ -97,7 +97,7 @@ scanner = OrderScanner(scan_client, store, inbox)
 sessions = Sessions(store)
 flip = FlipScanner(flip_client, store, inbox, scanner)
 trade = TradeBook(trade_client, store, inbox, scanner, sessions)
-rivens = RivenBook(client)
+rivens = RivenBook(client, inbox)
 vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
 
@@ -195,6 +195,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Сессия маркета истекла, войдите снова", "expired": True}, status=401, clear=True)
                 return
             self._send_json({"items": inbox.list()})
+            return
+        if path == "/api/tasks":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json({"items": rivens.tasks()})
             return
         if path == "/api/board":
             self._send_json(view())
@@ -294,12 +300,49 @@ class Handler(BaseHTTPRequestHandler):
             session_id = sessions.guest()
             self._send_json(sessions.public(sessions.get(session_id)), session_id=session_id)
             return
+        if path == "/api/rivens/roll-helper/start":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.roll_helper_start(payload))
+            return
+        if path == "/api/rivens/roll-helper/refresh":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.roll_helper_refresh(payload))
+            return
+        if path == "/api/rivens/roll-helper/status":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.roll_helper_status(payload.get("id")))
+            return
+        if path == "/api/rivens/roll-helper/cancel":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.roll_helper_cancel(payload.get("id")))
+            return
         if path == "/api/rivens/create":
             user = self._user()
             if not user:
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(rivens.create(user["token"], payload, str(payload.get("replaceId") or "")))
+            return
+        if path == "/api/rivens/valuation/start":
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.valuation_start(user["token"], payload))
+            return
+        if path == "/api/rivens/task":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.task_status(payload.get("id")))
             return
         if path == "/api/rivens/quote-new":
             user = self._user()

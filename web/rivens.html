@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Моды разлома — Ninja Market</title>
-  <link rel="stylesheet" href="/style.css?v=8">
+  <link rel="stylesheet" href="/style.css?v=13">
 </head>
 <body data-warm>
   <header class="top">
@@ -16,6 +16,7 @@
   <section class="panel riven-panel">
     <p id="status" class="status">Загрузка…</p>
     <button type="button" id="new-riven" class="refresh">Добавить мод разлома</button>
+    <button type="button" id="roll-helper-open" class="refresh" disabled>Помощник по роллам</button>
     <p id="error" class="error" hidden></p>
     <p id="gate" class="hint" hidden>Нужен вход. Гостю свои моды разлома недоступны.</p>
     <p id="empty" class="empty" hidden>На аукционе нет открытых модов разлома.</p>
@@ -113,7 +114,64 @@
       </div>
     </form>
   </div>
+  <div class="modal" id="roll-helper" hidden>
+    <div class="modal-card roll-helper-dialog" role="dialog" aria-modal="true" aria-labelledby="roll-helper-title">
+      <button type="button" id="roll-helper-close" class="icon-button modal-close" aria-label="Закрыть" title="Закрыть">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <div class="roll-helper-title-row">
+        <h2 id="roll-helper-title">Помощник по роллам</h2>
+        <span class="estimate-help">
+          <button type="button" class="estimate-help-button" aria-label="Как рассчитываются цены" aria-describedby="roll-helper-detail">?</button>
+          <span id="roll-helper-detail" class="estimate-tooltip roll-helper-tooltip" role="tooltip">Медиана цен роллов 3+1. Цена ранга 8 приведена к рангу 0.</span>
+        </span>
+      </div>
+      <div class="create-field roll-helper-weapon-field">
+        <label for="roll-helper-weapon">Оружие</label>
+        <div class="autocomplete">
+          <input id="roll-helper-weapon" autocomplete="off" placeholder="Начните вводить название">
+          <div id="roll-helper-weapons" class="autocomplete-list" hidden></div>
+        </div>
+      </div>
+      <div class="roll-helper-controls">
+        <button type="button" id="roll-helper-analyze" class="refresh" disabled>Анализ</button>
+        <span id="roll-helper-progress" class="roll-helper-progress" role="status"></span>
+      </div>
+      <p id="roll-helper-error" class="error" hidden></p>
+      <div id="roll-helper-results" class="roll-helper-results" hidden>
+        <section>
+          <h3>Положительные</h3>
+          <ol id="roll-helper-positives" class="roll-helper-list"></ol>
+        </section>
+        <section>
+          <h3>Отрицательные</h3>
+          <ol id="roll-helper-negatives" class="roll-helper-list"></ol>
+        </section>
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="valuation-confirm" hidden>
+    <div class="modal-card riven-dialog" role="dialog" aria-modal="true" aria-labelledby="valuation-confirm-title">
+      <h2 id="valuation-confirm-title">Начать оценку?</h2>
+      <p class="hint">Для ролла 3+1 потребуется несколько поисковых запросов. Оценка продолжится в фоне, а по завершении придёт уведомление.</p>
+      <p id="valuation-confirm-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="valuation-confirm-cancel" class="chip">Отмена</button>
+        <button type="button" id="valuation-confirm-go" class="refresh">Начать оценку</button>
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="valuation-result" hidden>
+    <div class="modal-card riven-dialog" role="dialog" aria-modal="true" aria-labelledby="valuation-result-title">
+      <h2 id="valuation-result-title">Результат оценки</h2>
+      <p id="valuation-result-text" class="hint"></p>
+      <div class="modal-actions">
+        <button type="button" id="valuation-result-close" class="chip">Закрыть</button>
+        <button type="button" id="valuation-result-open" class="refresh">Открыть исходный черновик</button>
+      </div>
+    </div>
+  </div>
   <script src="/shell.js"></script>
-  <script src="/rivens.js?v=9"></script>
+  <script src="/rivens.js?v=14"></script>
 </body>
 </html>

@@ -885,7 +885,9 @@ body:has(.modules) {
 .mod-card.is-sealed:focus-visible { z-index: auto; }
 
 body { padding-bottom: 72px; }
-.dock { position: fixed; right: 20px; bottom: 16px; z-index: 5; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.dock { position: fixed; right: 20px; bottom: 16px; z-index: 5; }
+.dock-actions { display: flex; align-items: center; gap: 8px; }
+.dock > .toast, .dock > .inbox { position: absolute; right: 0; bottom: 60px; }
 .bell, .toast, .inbox {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1193,6 +1195,7 @@ button.riven-card {
 .quote-mod .mod-card:focus-visible { z-index: auto; }
 
 .riven-dialog { width: min(520px, 92vw); position: relative; }
+.riven-dialog > h2 { margin: 0 0 14px; font-size: 20px; }
 .modal-close { position: absolute; top: 12px; right: 12px; z-index: 3; }
 .modal-edit { position: absolute; top: 12px; right: 48px; z-index: 3; }
 
@@ -1310,12 +1313,57 @@ button.riven-card {
 }
 .autocomplete-option:hover,
 .autocomplete-option.is-active { background: var(--panel); color: var(--accent); }
-#create-submit:disabled, #new-riven:disabled, #create-quote:disabled { opacity: 0.55; cursor: default; }
+#create-submit:disabled, #new-riven:disabled, #create-quote:disabled,
+#roll-helper-open:disabled, #roll-helper-analyze:disabled { opacity: 0.55; cursor: default; }
+
+.roll-helper-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 94vw);
+  max-height: 92vh;
+  overflow: hidden;
+}
+.roll-helper-dialog.is-analysis { width: min(1120px, 94vw); height: 92vh; }
+.roll-helper-title-row { display: flex; align-items: center; gap: 9px; margin: 0 36px 20px 0; flex: 0 0 auto; }
+.roll-helper-title-row h2 { margin: 0; font-size: 20px; }
+.roll-helper-tooltip { top: calc(100% + 9px); bottom: auto; left: 0; right: auto; }
+.roll-helper-weapon-field, .roll-helper-controls, .roll-helper-dialog > .error { flex: 0 0 auto; }
+.roll-helper-controls { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+.roll-helper-controls .refresh { min-width: 120px; }
+.roll-helper-progress { color: var(--muted); font-size: 13px; }
+.roll-helper-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; flex: 1; min-height: 0; overflow: hidden; }
+.roll-helper-results[hidden] { display: none; }
+.roll-helper-results section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.roll-helper-results h3 { margin: 0 0 10px; font-size: 15px; color: var(--up); flex: 0 0 auto; }
+.roll-helper-results section:last-child h3 { color: var(--down); }
+.roll-helper-list { display: grid; align-content: start; gap: 5px; flex: 1; min-height: 0; margin: 0; padding: 0 4px 0 0; overflow-y: auto; scrollbar-gutter: stable; list-style: none; }
+.roll-helper-list li { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; overflow: hidden; background: var(--chip); border-radius: 8px; }
+.roll-helper-list li.roll-helper-empty { padding: 8px 0; background: transparent; }
+.roll-helper-stat { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.roll-helper-value { position: relative; z-index: 1; flex: 0 0 auto; margin-left: auto; padding-left: 6px; background: var(--chip); box-shadow: -8px 0 8px var(--chip); text-align: right; font-weight: 600; transition: transform 160ms ease; }
+.roll-helper-refresh { position: absolute; top: 50%; right: 10px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); opacity: 0; pointer-events: none; cursor: pointer; transform: translateY(-50%); transition: opacity 120ms ease, filter 120ms ease; }
+.roll-helper-refresh svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.roll-helper-refresh:hover, .roll-helper-refresh:focus-visible { color: var(--bg); filter: brightness(1.08); outline: none; }
+.roll-helper-list li:hover .roll-helper-refresh,
+.roll-helper-list li:focus-within .roll-helper-refresh,
+.roll-helper-list li.is-refreshing .roll-helper-refresh { opacity: 1; pointer-events: auto; }
+.roll-helper-list li:hover .roll-helper-value,
+.roll-helper-list li:focus-within .roll-helper-value,
+.roll-helper-list li.is-refreshing .roll-helper-value { transform: translateX(-36px); }
+.roll-helper-refresh.is-spinning svg { animation: roll-helper-spin 700ms linear infinite; }
+@keyframes roll-helper-spin { to { transform: rotate(360deg); } }
+.roll-helper-count { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.roll-helper-empty { color: var(--muted); font-weight: 400; }
 
 @media (max-width: 720px) {
   .top, .panel, .table-wrap, .modules, .riven-board { padding-left: 16px; padding-right: 16px; }
   .brand { font-size: 18px; gap: 8px; }
   .status { margin-left: 0; width: 100%; }
+  .riven-panel { flex-wrap: wrap; }
+  .roll-helper-results { grid-template-columns: 1fr; overflow-y: auto; }
+  .roll-helper-results section { display: block; }
+  .roll-helper-list { overflow: visible; }
   .create-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

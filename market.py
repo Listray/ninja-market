@@ -20,6 +20,7 @@ V2 = "https://api.warframe.market/v2"
 V1 = "https://api.warframe.market/v1"
 
 RATE_PER_SEC = 3.0
+CONTRACT_SEARCH_PER_MINUTE = 20.0
 BURST = 2
 MAX_IN_FLIGHT = 4
 # Веса фоновых полос: интерактив всегда строго первым, фон делит бюджет пропорционально.
@@ -42,6 +43,10 @@ HEADERS = {
 
 
 class MarketError(Exception):
+    pass
+
+
+class MarketRateLimitError(MarketError):
     pass
 
 
@@ -93,6 +98,22 @@ def set_lane(name: str) -> None:
 
 def current_lane() -> str:
     return getattr(_lane_state, "name", None) or "interactive"
+
+
+class IntervalScheduler:
+    def __init__(self, per_minute: float) -> None:
+        self._interval = 60.0 / per_minute
+        self._lock = threading.Lock()
+        self._next_at = 0.0
+
+    def acquire(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            start_at = max(now, self._next_at)
+            self._next_at = start_at + self._interval
+            delay = start_at - now
+        if delay > 0:
+            time.sleep(delay)
 
 
 class HostScheduler:
@@ -238,6 +259,7 @@ class HostScheduler:
 
 
 SCHEDULER = HostScheduler(weights=LANE_WEIGHTS)
+CONTRACT_SEARCH_SCHEDULER = IntervalScheduler(CONTRACT_SEARCH_PER_MINUTE)
 
 
 def _profile_name(payload: object) -> str:
@@ -493,7 +515,10 @@ class MarketClient:
             headers["Authorization"] = f"{scheme} {token}"
         if data is not None:
             headers["Content-Type"] = "application/json"
+        contract_search = url.startswith(f"{V1}/auctions/search?")
         for attempt in range(self._attempts):
+            if contract_search:
+                CONTRACT_SEARCH_SCHEDULER.acquire()
             SCHEDULER.acquire(current_lane())
             try:
                 request = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -512,6 +537,8 @@ class MarketClient:
                         time.sleep(1.5 * (attempt + 1))
                         continue
                     message = _http_error(exc, method, url, body)
+                    if exc.code == 429:
+                        raise MarketRateLimitError(message) from exc
                     if exc.code == 401:
                         if token and _auth_error_handler:
                             try:

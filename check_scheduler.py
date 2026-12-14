@@ -1,8 +1,11 @@
 """Симуляция HostScheduler без сети: приоритет интерактива, веса фона, потолок in-flight."""
+import io
 import threading
 import time
+import urllib.error
+from unittest.mock import patch
 
-from market import HostScheduler
+from market import HostScheduler, IntervalScheduler, MarketClient, MarketRateLimitError
 
 results = []
 lock = threading.Lock()
@@ -117,5 +120,32 @@ assert 0.7 * 0.1 < base < 0.35, base
 assert one > base * 1.2, (base, one)
 assert two > one * 1.15, (one, two)
 print(f"4. штраф 429: база {base:.3f} c, после 1x {one:.3f} c, после 2x {two:.3f} c: ок")
+
+interval = IntervalScheduler(per_minute=6000)
+started = time.monotonic()
+for _ in range(3):
+    interval.acquire()
+assert time.monotonic() - started >= 0.018
+print("5. отдельный поминутный интервал contract search: ок")
+
+client = MarketClient(attempts=2)
+failures = [
+    urllib.error.HTTPError("https://api.warframe.market/v1/auctions/search?type=riven", 429, "limited", {}, io.BytesIO(b"{}"))
+    for _ in range(2)
+]
+with (
+    patch("market.CONTRACT_SEARCH_SCHEDULER.acquire") as contract_acquire,
+    patch("market.SCHEDULER.acquire"),
+    patch("market.SCHEDULER.release"),
+    patch("market.time.sleep"),
+    patch("urllib.request.urlopen", side_effect=failures),
+):
+    try:
+        client.riven_auctions("test")
+        raise AssertionError("Ожидался MarketRateLimitError")
+    except MarketRateLimitError:
+        pass
+assert contract_acquire.call_count == 2, contract_acquire.call_count
+print("6. каждая попытка и retry расходуют квоту contract search: ок")
 
 print("все проверки планировщика прошли")

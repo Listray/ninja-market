@@ -5,7 +5,7 @@ import time
 import urllib.error
 from unittest.mock import patch
 
-from market import HostScheduler, IntervalScheduler, MarketClient, MarketRateLimitError
+from market import ContractSearchBudget, HostScheduler, IntervalScheduler, MarketClient, MarketRateLimitError
 
 results = []
 lock = threading.Lock()
@@ -135,6 +135,7 @@ failures = [
 ]
 with (
     patch("market.CONTRACT_SEARCH_SCHEDULER.acquire") as contract_acquire,
+    patch("market.CONTRACT_SEARCH_BUDGET.note_attempt") as note_attempt,
     patch("market.SCHEDULER.acquire"),
     patch("market.SCHEDULER.release"),
     patch("market.time.sleep"),
@@ -146,6 +147,23 @@ with (
     except MarketRateLimitError:
         pass
 assert contract_acquire.call_count == 2, contract_acquire.call_count
+assert note_attempt.call_count == 2, note_attempt.call_count
 print("6. каждая попытка и retry расходуют квоту contract search: ок")
+
+budget = ContractSearchBudget(20)
+with patch("market.time.monotonic", return_value=100.0):
+    assert budget.allow_background()
+    budget.note_attempt()
+with patch("market.time.monotonic", return_value=115.0):
+    assert budget.allow_background()
+    for _ in range(4):
+        budget.note_attempt()
+    assert not budget.allow_background()
+with patch("market.time.monotonic", return_value=130.0):
+    assert budget.allow_background()
+    budget.note_attempt()
+with patch("market.time.monotonic", return_value=190.0):
+    assert budget.allow_background()
+print("7. фон использует отставание от поминутного графика и запускается после простоя: ок")
 
 print("все проверки планировщика прошли")

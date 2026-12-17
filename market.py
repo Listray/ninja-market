@@ -29,6 +29,7 @@ LANE_WEIGHTS = {
     "flip": 2,
     "trade": 2,
     "rivens": 1,
+    "riven_archive": 1,
     "vosfor": 1,
     "board": 1,
 }
@@ -114,6 +115,50 @@ class IntervalScheduler:
             delay = start_at - now
         if delay > 0:
             time.sleep(delay)
+
+
+class ContractSearchBudget:
+    def __init__(self, per_minute: float, window: float = 60.0) -> None:
+        self._per_minute = per_minute
+        self._window = window
+        self._lock = threading.Lock()
+        self._started = 0.0
+        self._last_attempt = 0.0
+        self._attempts = 0
+
+    def note_attempt(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if (
+                not self._last_attempt
+                or now - self._last_attempt >= self._window
+                or now - self._started >= self._window
+            ):
+                self._started = now
+                self._attempts = 0
+            self._last_attempt = now
+            self._attempts += 1
+
+    def allow_background(self) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            if (
+                not self._last_attempt
+                or now - self._last_attempt >= self._window
+                or now - self._started >= self._window
+            ):
+                return True
+            planned = self._per_minute * (now - self._started) / self._window
+            return self._attempts < planned
+
+    def stats(self) -> dict:
+        now = time.monotonic()
+        with self._lock:
+            return {
+                "attempts": self._attempts,
+                "elapsed": max(0.0, now - self._started) if self._started else 0.0,
+                "lastAttempt": max(0.0, now - self._last_attempt) if self._last_attempt else None,
+            }
 
 
 class HostScheduler:
@@ -260,6 +305,7 @@ class HostScheduler:
 
 SCHEDULER = HostScheduler(weights=LANE_WEIGHTS)
 CONTRACT_SEARCH_SCHEDULER = IntervalScheduler(CONTRACT_SEARCH_PER_MINUTE)
+CONTRACT_SEARCH_BUDGET = ContractSearchBudget(CONTRACT_SEARCH_PER_MINUTE)
 
 
 def _profile_name(payload: object) -> str:
@@ -523,6 +569,8 @@ class MarketClient:
             try:
                 request = urllib.request.Request(url, data=data, headers=headers, method=method)
                 try:
+                    if contract_search:
+                        CONTRACT_SEARCH_BUDGET.note_attempt()
                     with urllib.request.urlopen(request, timeout=self._timeout) as response:
                         raw = response.read()
                         return json.loads(raw) if raw else {}

@@ -1167,6 +1167,8 @@ button.riven-card {
 }
 .estimate-help:hover .estimate-tooltip:not([hidden]),
 .estimate-help:focus-within .estimate-tooltip:not([hidden]) { opacity: 1; transform: none; }
+.estimate-tooltip.is-uncertain { color: var(--down); border-color: var(--down); }
+.estimate-help.has-uncertain .estimate-help-button { color: var(--down); border-color: var(--down); }
 #quote.is-closing { pointer-events: none; }
 
 .quote-mod {
@@ -1340,7 +1342,9 @@ button.riven-card {
 .roll-helper-list { display: grid; align-content: start; gap: 5px; flex: 1; min-height: 0; margin: 0; padding: 0 4px 0 0; overflow-y: auto; scrollbar-gutter: stable; list-style: none; }
 .roll-helper-list li { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; overflow: hidden; background: var(--chip); border-radius: 8px; }
 .roll-helper-list li.roll-helper-empty { padding: 8px 0; background: transparent; }
-.roll-helper-stat { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.roll-helper-stat { display: flex; flex: 1; flex-direction: column; align-items: flex-start; min-width: 0; overflow-wrap: anywhere; }
+.roll-helper-markers { color: #e6a23c; cursor: help; font-size: 10px; font-weight: 700; letter-spacing: 3px; line-height: 1.3; }
+.roll-helper-markers[hidden] { display: none; }
 .roll-helper-value { position: relative; z-index: 1; flex: 0 0 auto; margin-left: auto; padding-left: 6px; background: var(--chip); box-shadow: -8px 0 8px var(--chip); text-align: right; font-weight: 600; transition: transform 160ms ease; }
 .roll-helper-refresh { position: absolute; top: 50%; right: 10px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); opacity: 0; pointer-events: none; cursor: pointer; transform: translateY(-50%); transition: opacity 120ms ease, filter 120ms ease; }
 .roll-helper-refresh svg { width: 18px; height: 18px; flex: 0 0 auto; }

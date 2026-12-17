@@ -5,10 +5,12 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+import random
 import threading
 import time
+from datetime import datetime, timezone
 
-from market import MarketClient, MarketError, MarketRateLimitError, set_lane
+from market import CONTRACT_SEARCH_BUDGET, MarketClient, MarketError, MarketRateLimitError, set_lane
 from riven_splicing import SPLICED_STATS
 
 MAX_RANK = 8
@@ -16,12 +18,23 @@ RANK_PLATINUM = 16
 VALUABLE_STAT = math.log(1.25)
 ACCEPTABLE_STAT = math.log(1.05)
 MIN_STAT_SUPPORT = 3
+CONTRACT_HALF_LIFE_DAYS = 7.0
+COEFFICIENT_SUPPORT_SCALE = 25.0
+EXACT_QUALITY_BYPASS_COUNT = 2
+GARBAGE_SUPPORT = 12.0
+ROLL_PREMIUM = math.log(1.5)
 ONLINE = {"online", "ingame"}
 BOOK_SECONDS = 90
 REFRESH_SECONDS = 150
 ROLL_HELPER_CACHE_SECONDS = 120
 ROLL_HELPER_RETRY_SECONDS = (5.0, 15.0, 30.0)
+ARCHIVE_RATE_LIMIT_SECONDS = 900
 POLARITIES = {"madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"}
+
+
+class AcceptAllHistory:
+    def select(self, records: list[dict], **_context) -> list[dict]:
+        return records
 
 
 class _TaskCancelled(Exception):
@@ -36,9 +49,11 @@ def _task_id(value: object) -> int:
 
 
 class RivenBook:
-    def __init__(self, client: MarketClient, inbox=None) -> None:
+    def __init__(self, client: MarketClient, inbox=None, archive=None, history_policy=None) -> None:
         self._client = client
         self._inbox = inbox
+        self._archive = archive
+        self._history_policy = history_policy or AcceptAllHistory()
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._token: str | None = None
@@ -61,6 +76,7 @@ class RivenBook:
         self._roll_helper_refreshes: dict[tuple, tuple[float, dict | None]] = {}
         self._warm_done = 0
         self._warm_total = 3
+        self._archive_started = False
         threading.Thread(target=self._loop, name="rivens", daemon=True).start()
         threading.Thread(target=self._task_loop, name="riven-tasks", daemon=True).start()
 
@@ -75,6 +91,13 @@ class RivenBook:
             self._loaded_at = 0.0
             self._warm_done = 0
         self._wake.set()
+
+    def start_archive(self) -> None:
+        with self._lock:
+            if self._archive is None or self._archive_started:
+                return
+            self._archive_started = True
+        threading.Thread(target=self._archive_loop, name="riven-archive", daemon=True).start()
 
     def progress(self) -> dict:
         with self._lock:
@@ -169,16 +192,11 @@ class RivenBook:
             return {"error": "Характеристика несовместима с этим оружием"}
         _kind, _slug, name = spec
         try:
-            auctions = self._client.riven_auctions(weapon, [slug] if kind == "positive" else [], slug if kind == "negative" else "")
+            auctions = self._fetch_search(weapon, [slug] if kind == "positive" else [], slug if kind == "negative" else "")
         except MarketError as exc:
             return {"error": str(exc)}
-        prices = _roll_helper_prices(auctions, slug, kind)
-        stat = {
-            "slug": slug,
-            "name": name,
-            "median": _round(_percentile(prices, 0.5)),
-            "count": len(prices),
-        } if prices else None
+        auctions = self._with_archive(weapon, auctions)
+        stat = _roll_helper_stat(auctions, slug, kind, name, self._stats)
         now = time.monotonic()
         with self._task_cond:
             result = copy.deepcopy(cached[1]) if cached else None
@@ -347,20 +365,21 @@ class RivenBook:
         specs = task["payload"]["tasks"]
         results = {(kind, slug): None for kind, slug, _name in specs}
         resolved = set()
-        auctions = self._task_search(task, weapon, [], "", "все моды оружия")
-        complete = len(auctions) < 100
+        known = {
+            str(auction.get("id") or ""): auction
+            for auction in self._archived_auctions(weapon)
+        }
+        fresh = self._task_search(task, weapon, [], "", "все моды оружия")
+        complete = len(fresh) < 100
+        known.update({str(auction.get("id") or ""): auction for auction in fresh})
+        auctions = list(known.values())
         while True:
             for kind, slug, name in specs:
                 if results[(kind, slug)] is not None:
                     continue
-                prices = _roll_helper_prices(auctions, slug, kind)
-                if prices:
-                    results[(kind, slug)] = {
-                        "slug": slug,
-                        "name": name,
-                        "median": _round(_percentile(prices, 0.5)),
-                        "count": len(prices),
-                    }
+                stat = _roll_helper_stat(auctions, slug, kind, name, self._stats)
+                if stat:
+                    results[(kind, slug)] = stat
                     resolved.add((kind, slug))
             if complete:
                 resolved = set(results)
@@ -373,7 +392,9 @@ class RivenBook:
                     task["done"] = task["total"]
                     return _roll_helper_result(results)
             kind, slug, name = pending[0]
-            auctions = self._task_search(task, weapon, [slug] if kind == "positive" else [], slug if kind == "negative" else "", name)
+            fresh = self._task_search(task, weapon, [slug] if kind == "positive" else [], slug if kind == "negative" else "", name)
+            known.update({str(auction.get("id") or ""): auction for auction in fresh})
+            auctions = list(known.values())
             resolved.add((kind, slug))
             complete = False
 
@@ -636,6 +657,40 @@ class RivenBook:
             self._wake.wait(timeout=1.0)
             self._wake.clear()
 
+    def _archive_loop(self) -> None:
+        set_lane("riven_archive")
+        while True:
+            try:
+                self._ensure_names()
+                with self._lock:
+                    weapons = dict(self._weapon_data)
+                    attributes = dict(self._attribute_data)
+                query = _next_archive_query(weapons, attributes, self._archive)
+                if query is None:
+                    time.sleep(60)
+                    continue
+                if not CONTRACT_SEARCH_BUDGET.allow_background():
+                    time.sleep(1)
+                    continue
+                weapon, positives, negative = query
+                if self._archive.has_search(weapon, positives, negative):
+                    continue
+                auctions = self._fetch_search(weapon, positives, negative)
+                print(
+                    f"Архив разломов: {weapon}, плюсы={positives}, минус={negative!r}, "
+                    f"контрактов={len(auctions)}",
+                    flush=True,
+                )
+                time.sleep(random.uniform(1.0, 3.0))
+            except MarketRateLimitError:
+                time.sleep(ARCHIVE_RATE_LIMIT_SECONDS)
+            except MarketError as exc:
+                print(f"Архив разломов: {exc}", flush=True)
+                time.sleep(30)
+            except Exception as exc:
+                print(f"Архив разломов: ошибка фонового обхода: {exc}", flush=True)
+                time.sleep(30)
+
     def _load(self, token: str) -> None:
         with self._lock:
             self._warm_done = 2 if (self._weapons and self._stats) else 0
@@ -645,6 +700,8 @@ class RivenBook:
             with self._lock:
                 self._warm_done = 2
             auctions = self._client.my_auctions(token)
+            if self._archive is not None:
+                self._archive.record_contracts(auctions)
             with self._lock:
                 self._warm_total = len(auctions) + 2
             rows = []
@@ -689,6 +746,10 @@ class RivenBook:
                     task["done"] = task["total"]
             return offers
         found: dict[str, Offer] = {}
+        for auction in self._archived_auctions(weapon):
+            offer = _offer(auction)
+            if offer:
+                found[offer.id] = offer
 
         def fetch(positives: list[str], negative: str, label: str) -> list:
             auctions = self._task_search(task, weapon, positives, negative, label) if task else self._search(weapon, positives, negative)
@@ -732,10 +793,37 @@ class RivenBook:
             cached = self._searches.get(key)
             if cached and now - cached[0] < BOOK_SECONDS:
                 return cached[1]
-        auctions = self._client.riven_auctions(weapon, positives or None, negative)
+        auctions = self._fetch_search(weapon, positives, negative)
         with self._lock:
             self._searches[key] = (time.monotonic(), auctions)
         return auctions
+
+    def _fetch_search(self, weapon: str, positives: list[str], negative: str) -> list:
+        auctions = self._client.riven_auctions(weapon, positives or None, negative)
+        if self._archive is not None:
+            self._archive.record_search(
+                weapon,
+                positives,
+                negative,
+                auctions,
+                price_stats=_search_price_stats(auctions),
+            )
+        return auctions
+
+    def _archived_auctions(self, weapon: str) -> list[dict]:
+        if self._archive is None:
+            return []
+        records = self._archive.contracts(weapon)
+        selected = self._history_policy.select(records, weapon=weapon, now=time.time())
+        return [record["body"] for record in selected]
+
+    def _with_archive(self, weapon: str, auctions: list[dict]) -> list[dict]:
+        known = {
+            str(auction.get("id") or ""): auction
+            for auction in self._archived_auctions(weapon)
+        }
+        known.update({str(auction.get("id") or ""): auction for auction in auctions})
+        return list(known.values())
 
     def _row(self, auction: dict, item: dict) -> dict:
         positives = []
@@ -837,6 +925,69 @@ class RivenBook:
                     }
 
 
+def _next_archive_query(weapons: dict[str, dict], attributes: dict[str, dict], archive) -> tuple | None:
+    counts = archive.weapon_counts()
+    ordered = sorted(
+        weapons.values(),
+        key=lambda row: (counts.get(row["slug"], 0), row["name"].casefold()),
+    )
+    searched_by_weapon = {}
+    support_by_weapon = {}
+    for stat_count in range(5):
+        for weapon in ordered:
+            slug = weapon["slug"]
+            if slug not in searched_by_weapon:
+                searched_by_weapon[slug] = archive.search_keys(slug)
+                support_by_weapon[slug] = _archive_support(
+                    [record["body"] for record in archive.contracts(slug)]
+                )
+            searched = searched_by_weapon[slug]
+            support = support_by_weapon[slug]
+            candidates = []
+            for positives, negative in _archive_candidates(weapon, attributes, stat_count):
+                key = (positives, negative)
+                if key not in searched:
+                    candidates.append(key)
+            if candidates:
+                positives, negative = min(candidates, key=lambda key: (support.get(key, 0), key))
+                return slug, list(positives), negative
+    return None
+
+
+def _archive_candidates(weapon: dict, attributes: dict[str, dict], stat_count: int):
+    specs = _roll_helper_tasks(weapon, attributes)
+    positives = sorted(slug for kind, slug, _name in specs if kind == "positive")
+    negatives = sorted(slug for kind, slug, _name in specs if kind == "negative")
+    for positive_count in range(4):
+        negative_count = stat_count - positive_count
+        if negative_count not in (0, 1):
+            continue
+        for combination in itertools.combinations(positives, positive_count):
+            if not negative_count:
+                yield combination, ""
+            else:
+                for negative in negatives:
+                    if negative not in combination:
+                        yield combination, negative
+
+
+def _archive_support(auctions: list[dict]) -> dict[tuple, int]:
+    support: dict[tuple, int] = {}
+    for auction in auctions:
+        offer = _offer(auction)
+        if not offer:
+            continue
+        positives = sorted(offer.positives)
+        for size in range(len(positives) + 1):
+            for combination in itertools.combinations(positives, size):
+                key = (combination, "")
+                support[key] = support.get(key, 0) + 1
+                if offer.negative:
+                    key = (combination, offer.negative)
+                    support[key] = support.get(key, 0) + 1
+    return support
+
+
 def _roll_helper_tasks(weapon: dict, attributes: dict[str, dict]) -> list[tuple]:
     tasks = []
     for stat in sorted(attributes.values(), key=lambda row: row["name"].casefold()):
@@ -849,8 +1000,8 @@ def _roll_helper_tasks(weapon: dict, attributes: dict[str, dict]) -> list[tuple]
     return tasks
 
 
-def _roll_helper_prices(auctions: list[dict], slug: str, kind: str) -> list[int]:
-    prices = []
+def _roll_helper_entries(auctions: list[dict], slug: str, kind: str) -> list[tuple[Offer, dict]]:
+    entries = []
     seen = set()
     for auction in auctions:
         offer = _offer(auction)
@@ -861,8 +1012,103 @@ def _roll_helper_prices(auctions: list[dict], slug: str, kind: str) -> list[int]
         if kind == "negative" and offer.negative != slug:
             continue
         seen.add(offer.id)
-        prices.append(offer.price)
-    return sorted(prices)
+        entries.append((offer, auction))
+    return entries
+
+
+def _roll_helper_stat(auctions: list[dict], slug: str, kind: str, name: str, names: dict[str, str]) -> dict | None:
+    entries = _roll_helper_entries(auctions, slug, kind)
+    if not entries:
+        return None
+    offers = [offer for offer, _auction in entries]
+    prices = sorted(offer.price for offer in offers)
+    ordinary = _percentile(prices, 0.5)
+    weighted = _offer_percentile(offers, 0.5)
+    markers = []
+    notes = {}
+
+    sellers = {}
+    for offer, auction in entries:
+        owner = auction.get("owner") if isinstance(auction.get("owner"), dict) else {}
+        seller = str(owner.get("id") or owner.get("ingameName") or offer.id)
+        sellers[seller] = sellers.get(seller, 0) + 1
+    dominant = max(sellers.values())
+    if len(sellers) < 4 or dominant * 2 >= len(entries):
+        markers.append("M")
+        notes["M"] = f"Monopoly: {len(entries)} объявл. от {len(sellers)} продавцов; максимум {dominant} от одного."
+
+    if weighted <= ordinary * 0.75:
+        markers.append("O")
+        notes["O"] = (
+            f"Old: обычная медиана {_round(ordinary)} п., с учётом возраста {_round(weighted)} п. "
+            f"(−{_round((1 - weighted / ordinary) * 100)}%)."
+        )
+
+    dependency = None
+    if kind == "positive":
+        partners = set().union(*(offer.positives for offer in offers)) - {slug}
+        for partner in sorted(partners):
+            with_partner = [offer for offer in offers if partner in offer.positives]
+            without_partner = [offer for offer in offers if partner not in offer.positives]
+            if len(with_partner) < 4 or len(without_partner) < 4:
+                continue
+            with_effective = _effective_support([offer.weight for offer in with_partner])
+            without_effective = _effective_support([offer.weight for offer in without_partner])
+            if with_effective < 4 or without_effective < 4:
+                continue
+            with_price = _offer_percentile(with_partner, 0.5)
+            without_price = _offer_percentile(without_partner, 0.5)
+            ratio = with_price / without_price if without_price > 0 else 0.0
+            if ratio >= 1.5 and (dependency is None or ratio > dependency[0]):
+                dependency = (ratio, partner, with_price, without_price)
+    if dependency:
+        _ratio, partner, with_price, without_price = dependency
+        markers.append("D")
+        notes["D"] = (
+            f"Dependency: с «{names.get(partner, partner)}» — {_round(with_price)} п., "
+            f"без него — {_round(without_price)} п."
+        )
+
+    effective = _effective_support([offer.weight for offer in offers])
+    if effective < 12:
+        markers.append("S")
+        notes["S"] = f"Small pool: эффективный размер выборки {effective:.1f} при {len(offers)} объявл."
+
+    return {
+        "slug": slug,
+        "name": name,
+        "median": _round(ordinary),
+        "count": len(prices),
+        "effective": round(effective, 2),
+        "markers": markers,
+        "notes": notes,
+    }
+
+
+def _roll_helper_prices(auctions: list[dict], slug: str, kind: str) -> list[int]:
+    return sorted(offer.price for offer, _auction in _roll_helper_entries(auctions, slug, kind))
+
+
+def _search_price_stats(auctions: list[dict]) -> dict:
+    groups: dict[str, list[int]] = {}
+    for auction in auctions:
+        offer = _offer(auction)
+        if not offer or offer.price == 1:
+            continue
+        key = (
+            "+".join(sorted(offer.positives)) + "/-" + offer.negative
+            if offer.roll
+            else "fodder"
+        )
+        groups.setdefault(key, []).append(offer.price)
+    return {
+        key: {
+            "count": len(prices),
+            "p25": _round(_percentile(sorted(prices), 0.25)),
+            "median": _round(_percentile(sorted(prices), 0.5)),
+        }
+        for key, prices in groups.items()
+    }
 
 
 def _roll_helper_order(row: dict) -> tuple:
@@ -912,12 +1158,13 @@ def _riven_names(slugs: list[str], attributes: dict[str, dict]) -> list[str]:
 
 
 class Offer:
-    def __init__(self, offer_id: str, price: int, online: bool, positives: frozenset[str], negative: str) -> None:
+    def __init__(self, offer_id: str, price: int, online: bool, positives: frozenset[str], negative: str, weight: float = 1.0) -> None:
         self.id = offer_id
         self.price = price
         self.online = online
         self.positives = positives
         self.negative = negative
+        self.weight = weight
 
     @property
     def roll(self) -> bool:
@@ -962,35 +1209,58 @@ def quote_info(row: dict, book: list[Offer]) -> dict:
     negative = row["negativeSlug"]
     rolls = [offer for offer in others if offer.roll]
     model = _fit_premiums(rolls, floor)
+    exact_offers = [offer for offer in rolls if _same(offer, wanted, negative)]
+    exact_effective = _effective_support([offer.weight for offer in exact_offers])
+    quality_bypassed = len(exact_offers) >= EXACT_QUALITY_BYPASS_COUNT and exact_effective > 0
     quality_error = _quality_error(model, wanted, negative)
     if quality_error:
         return _fodder_result(fodder_prices, bonus, quality_error)
 
-    exact_prices = _prices([offer for offer in rolls if _same(offer, wanted, negative)])
     premium, contributions, coverage = _model_prediction(model, wanted, negative)
+    unknown = _unknown_stats(model, wanted, negative)
+    if unknown and not quality_bypassed:
+        return _fodder_result(
+            fodder_prices,
+            bonus,
+            _uncertain_explanation(row, unknown),
+            uncertain=True,
+        )
+    if premium < ROLL_PREMIUM and not quality_bypassed:
+        percent = _round(math.expm1(premium) * 100)
+        return _fodder_result(
+            fodder_prices,
+            bonus,
+            f"Суммарная подтверждённая премия: {percent}%; для ролла требуется не менее 50%.",
+        )
     model_price = max(floor, floor * math.exp(max(-20.0, min(20.0, premium))))
 
-    exact_weight = len(exact_prices) / (len(exact_prices) + 8) if exact_prices else 0.0
+    exact_weight = exact_effective / (exact_effective + 8) if exact_offers else 0.0
     blended = model_price
-    if exact_prices:
-        exact_price = _percentile(exact_prices, 0.35)
+    if exact_offers:
+        exact_price = _offer_percentile(exact_offers, 0.35)
         blended = math.exp((1 - exact_weight) * math.log(model_price) + exact_weight * math.log(exact_price))
     blended = max(floor, blended)
 
     model_spread = model["spread"] if model else 0.8
     exact_spread = 0.8
-    if len(exact_prices) >= 2:
-        logarithms = [math.log(price) for price in exact_prices]
-        exact_spread = max(0.08, _percentile(logarithms, 0.75) - _percentile(logarithms, 0.25))
+    if len(exact_offers) >= 2:
+        exact_spread = max(
+            0.08,
+            _offer_percentile(exact_offers, 0.75, logarithmic=True)
+            - _offer_percentile(exact_offers, 0.25, logarithmic=True),
+        )
     spread = (1 - exact_weight) * model_spread + exact_weight * exact_spread
 
-    if len(exact_prices) >= 8 and exact_spread < 0.6:
+    model_effective = model.get("effectiveCount", model["count"]) if model else 0
+    if exact_effective >= 8 and exact_spread < 0.6:
         confidence = "high"
-    elif model and model["count"] >= 30 and coverage >= 0.75 and model["spread"] < 0.45:
+    elif model and model_effective >= 30 and coverage >= 0.75 and model["spread"] < 0.45:
         confidence = "high"
-    elif (len(exact_prices) >= 3 and exact_spread < 0.9) or (model and model["count"] >= 12 and coverage >= 0.5):
+    elif (exact_effective >= 3 and exact_spread < 0.9) or (model and model_effective >= 12 and coverage >= 0.5):
         confidence = "medium"
     else:
+        confidence = "low"
+    if unknown:
         confidence = "low"
     if confidence == "low":
         spread = max(spread, 0.5)
@@ -1001,8 +1271,12 @@ def quote_info(row: dict, book: list[Offer]) -> dict:
     high = max(estimate, _round(blended * math.exp(spread)) + bonus)
     explanation = [f"База переролла: {base} п."]
     explanation.extend(_contribution_text(row, contributions))
-    if exact_prices:
-        explanation.append(f"Точных аналогов: {len(exact_prices)}, их вес: {_round(exact_weight * 100)}%.")
+    if quality_bypassed:
+        explanation.append("Проверка суммарной премии пропущена: найдено не менее двух точных аналогов.")
+    if unknown:
+        explanation.append(_uncertain_explanation(row, unknown, fallback=False))
+    if exact_offers:
+        explanation.append(f"Точных аналогов: {len(exact_offers)}, их вес: {_round(exact_weight * 100)}%.")
     elif not contributions:
         explanation.append("Вклад характеристик не подтверждён данными — использована база переролла.")
     if not any(key == "-" + negative for key, _ in contributions):
@@ -1015,11 +1289,12 @@ def quote_info(row: dict, book: list[Offer]) -> dict:
         "low": low,
         "high": high,
         "confidence": confidence,
+        "uncertain": bool(unknown),
         "explanation": explanation,
     }
 
 
-def _fodder_result(prices: list[int], bonus: int, reason: str = "") -> dict:
+def _fodder_result(prices: list[int], bonus: int, reason: str = "", uncertain: bool = False) -> dict:
     floor = _percentile(prices, 0.25)
     base = _round(floor)
     confidence = "high" if len(prices) >= 12 else "medium" if len(prices) >= 4 else "low"
@@ -1034,55 +1309,90 @@ def _fodder_result(prices: list[int], bonus: int, reason: str = "") -> dict:
         "low": low,
         "high": high,
         "confidence": confidence,
+        "uncertain": uncertain,
         "explanation": explanation,
     }
 
 
 def _quality_error(model: dict | None, positives: frozenset[str], negative: str) -> str:
     if not model:
-        return "Недостаточно данных для подтверждения ценного набора; минус не компенсирует неизвестные плюсы."
-    coefficients = model["coefficients"]
-    support = model["support"]
+        return ""
+    coefficients = model.get("rawCoefficients", model["coefficients"])
+    support = model.get("effectiveSupport", model["support"])
+    for slug in sorted(positives):
+        key = "+" + slug
+        if support.get(key, 0) >= GARBAGE_SUPPORT and abs(coefficients.get(key, 0.0)) < ACCEPTABLE_STAT:
+            return f"Характеристика «{slug}» подтверждённо близка к нулю — это мусорный плюс для ролла."
     peak = max(
         (
             value
             for key, value in coefficients.items()
-            if key.startswith("+") and support.get(key, 0) >= MIN_STAT_SUPPORT
+            if key.startswith("+") and support.get(key, 0) >= GARBAGE_SUPPORT
         ),
         default=0.0,
     )
     strong_floor = max(VALUABLE_STAT, peak * 0.55)
-    acceptable_floor = max(ACCEPTABLE_STAT, peak / 3)
-    strong = 0
-    acceptable = 0
-    strong_spliced = False
-    for slug in positives:
-        key = "+" + slug
-        if support.get(key, 0) < MIN_STAT_SUPPORT:
-            continue
-        value = coefficients.get(key, 0.0)
-        if value >= acceptable_floor:
-            acceptable += 1
-        if value >= strong_floor:
-            strong += 1
-            if slug in SPLICED_STATS:
-                strong_spliced = True
-    required_strong = 1 if strong_spliced else 2
-    if strong < required_strong or acceptable < 3:
-        rule = (
-            "При сильной комбинированной характеристике нужны ещё два приемлемых плюса."
-            if strong_spliced
-            else "Нужны два сильных и третий приемлемый; минус не компенсирует слабый набор."
-        )
-        return f"Сильных плюсов: {strong} из 3, приемлемых: {acceptable} из 3. {rule}"
     negative_key = "+" + negative
-    if support.get(negative_key, 0) >= MIN_STAT_SUPPORT and coefficients.get(negative_key, 0.0) >= strong_floor:
+    if support.get(negative_key, 0) >= GARBAGE_SUPPORT and coefficients.get(negative_key, 0.0) >= strong_floor:
         return "Минус по дорогому для этого оружия стату портит ценный ролл."
     return ""
 
 
+def _unknown_stats(model: dict | None, positives: frozenset[str], negative: str) -> list[str]:
+    if not model:
+        return sorted(positives)
+    support = model.get("effectiveSupport", model["support"])
+    return [slug for slug in sorted(positives) if support.get("+" + slug, 0) < GARBAGE_SUPPORT]
+
+
+def _uncertain_explanation(row: dict, unknown: list[str], fallback: bool = True) -> str:
+    names = dict(zip(row.get("positiveSlugs", []), row.get("positives", [])))
+    if row.get("negativeSlug"):
+        names[row["negativeSlug"]] = row.get("negative") or row["negativeSlug"]
+    labels = ", ".join(f"«{names.get(slug, slug)}»" for slug in unknown)
+    if fallback:
+        return f"Назначена консервативная цена под переролл: недостаточно данных по {labels}. Это не доказывает, что характеристики мусорные."
+    return f"Вклад {labels} не подтверждён данными и не учтён в премии."
+
+
+def _effective_support(weights: list[float]) -> float:
+    total = sum(weights)
+    squares = sum(weight * weight for weight in weights)
+    return total * total / squares if squares > 0 else 0.0
+
+
+def _support_confidence(support: float) -> float:
+    return 1.0 - math.exp(-((max(0.0, support) / COEFFICIENT_SUPPORT_SCALE) ** 2))
+
+
+def _weighted_percentile(rows: list[tuple[float, float]], portion: float) -> float:
+    ordered = sorted((value, weight) for value, weight in rows if weight > 0)
+    if not ordered:
+        raise ValueError("Нужна хотя бы одна цена с положительным весом")
+    target = sum(weight for _value, weight in ordered) * portion
+    cumulative = 0.0
+    previous = None
+    for value, weight in ordered:
+        position = cumulative + weight / 2
+        if previous is not None and previous[0] <= target <= position:
+            previous_position, previous_value = previous
+            part = (target - previous_position) / (position - previous_position)
+            return previous_value + (value - previous_value) * part
+        if target <= position:
+            return float(value)
+        previous = (position, value)
+        cumulative += weight
+    return float(ordered[-1][0])
+
+
 def _fit_premiums(offers: list[Offer], floor: float) -> dict | None:
     offers = [offer for offer in offers if offer.price != 1]
+    positive_support: dict[str, int] = {}
+    for offer in offers:
+        for slug in offer.positives:
+            positive_support[slug] = positive_support.get(slug, 0) + 1
+    quarantined = {slug for slug, count in positive_support.items() if count < MIN_STAT_SUPPORT}
+    offers = [offer for offer in offers if not quarantined.intersection(offer.positives)]
     if len(offers) < 4 or floor <= 0:
         return None
 
@@ -1098,6 +1408,7 @@ def _fit_premiums(offers: list[Offer], floor: float) -> dict | None:
     indexes = {key: index for index, key in enumerate(keys)}
     columns = [[] for _ in keys]
     targets = []
+    base_weights = [offer.weight for offer in offers]
     for index, offer in enumerate(offers):
         for key in _feature_keys(offer.positives, pairs):
             columns[indexes[key]].append(index)
@@ -1105,7 +1416,7 @@ def _fit_premiums(offers: list[Offer], floor: float) -> dict | None:
 
     coefficients = [0.0] * len(keys)
     predictions = [0.0] * len(offers)
-    weights = [1.0] * len(offers)
+    weights = list(base_weights)
     for iteration in range(24):
         largest_change = 0.0
         for feature, column in enumerate(columns):
@@ -1124,19 +1435,50 @@ def _fit_premiums(offers: list[Offer], floor: float) -> dict | None:
                 for index in column:
                     predictions[index] += change
         residuals = [target - prediction for target, prediction in zip(targets, predictions)]
-        scale = max(0.2, 1.4826 * _percentile(sorted(abs(value) for value in residuals), 0.5))
+        scale = max(
+            0.2,
+            1.4826 * _weighted_percentile(
+                [(abs(value), weight) for value, weight in zip(residuals, base_weights)],
+                0.5,
+            ),
+        )
         cutoff = 1.345 * scale
-        weights = [min(1.0, cutoff / abs(value)) if value else 1.0 for value in residuals]
+        weights = [
+            base_weight * (min(1.0, cutoff / abs(value)) if value else 1.0)
+            for value, base_weight in zip(residuals, base_weights)
+        ]
         if iteration >= 5 and largest_change < 0.0001:
             break
 
-    residuals = [target - prediction for target, prediction in zip(targets, predictions)]
-    spread = max(0.15, 1.4826 * _percentile(sorted(abs(value) for value in residuals), 0.5))
+    raw_coefficients = dict(zip(keys, coefficients))
+    effective_support = {
+        key: _effective_support([base_weights[index] for index in column])
+        for key, column in zip(keys, columns)
+    }
+    confidence = {key: _support_confidence(effective_support[key]) for key in keys}
+    coefficients = {key: raw_coefficients[key] * confidence[key] for key in keys}
+    final_predictions = [
+        sum(coefficients[key] for key in _feature_keys(offer.positives, pairs))
+        for offer in offers
+    ]
+    residuals = [target - prediction for target, prediction in zip(targets, final_predictions)]
+    spread = max(
+        0.15,
+        1.4826 * _weighted_percentile(
+            [(abs(value), weight) for value, weight in zip(residuals, base_weights)],
+            0.5,
+        ),
+    )
     return {
-        "coefficients": dict(zip(keys, coefficients)),
+        "coefficients": coefficients,
+        "rawCoefficients": raw_coefficients,
+        "coefficientConfidence": confidence,
         "negativeCoefficients": _negative_premiums(offers),
         "support": {key: len(column) for key, column in zip(keys, columns)},
+        "effectiveSupport": effective_support,
         "count": len(offers),
+        "effectiveCount": _effective_support(base_weights),
+        "quarantined": sorted(quarantined),
         "spread": spread,
     }
 
@@ -1145,19 +1487,21 @@ def _negative_premiums(offers: list[Offer]) -> dict[str, float]:
     groups: dict[frozenset[str], list[Offer]] = {}
     for offer in offers:
         groups.setdefault(offer.positives, []).append(offer)
-    samples: dict[str, list[float]] = {}
+    samples: dict[str, list[tuple[float, float]]] = {}
     for group in groups.values():
         if len({offer.negative for offer in group}) < 2:
             continue
-        logarithms = sorted(math.log(offer.price) for offer in group)
-        center = _percentile(logarithms, 0.5)
+        center = _weighted_percentile(
+            [(math.log(offer.price), offer.weight) for offer in group],
+            0.5,
+        )
         for offer in group:
-            samples.setdefault(offer.negative, []).append(math.log(offer.price) - center)
+            samples.setdefault(offer.negative, []).append((math.log(offer.price) - center, offer.weight))
     premiums = {}
     for negative, values in samples.items():
-        center = _percentile(sorted(values), 0.5)
-        weight = len(values) / (len(values) + 4)
-        premiums[negative] = center * weight
+        center = _weighted_percentile(values, 0.5)
+        support = _effective_support([weight for _value, weight in values])
+        premiums[negative] = center * _support_confidence(support)
     return premiums
 
 
@@ -1170,7 +1514,8 @@ def _model_prediction(model: dict | None, positives: frozenset[str], negative: s
     contributions = [(key, coefficients[key]) for key in keys if key in coefficients]
     if negative in model["negativeCoefficients"]:
         contributions.append(("-" + negative, model["negativeCoefficients"][negative]))
-    known = sum(key in coefficients for key in main)
+    confidence = model.get("coefficientConfidence", {})
+    known = sum(confidence.get(key, 1.0) if key in coefficients else 0.0 for key in main)
     return sum(value for _, value in contributions), contributions, known / len(main)
 
 
@@ -1230,6 +1575,21 @@ def _queries(rows: list[dict]) -> list[tuple[list[str], str]]:
     return queries
 
 
+def _contract_weight(auction: dict, now: datetime | None = None) -> float:
+    raw = auction.get("created")
+    if not isinstance(raw, str) or not raw:
+        return 1.0
+    try:
+        created = datetime.fromisoformat(raw)
+    except ValueError:
+        return 1.0
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    age_days = max(0.0, (current - created).total_seconds() / 86400)
+    return max(1e-12, 0.5 ** (age_days / CONTRACT_HALF_LIFE_DAYS))
+
+
 def _offer(auction: dict) -> Offer | None:
     if auction.get("closed") is True or auction.get("visible") is False:
         return None
@@ -1263,6 +1623,7 @@ def _offer(auction: dict) -> Offer | None:
         owner.get("status") in ONLINE,
         frozenset(positives),
         negative,
+        _contract_weight(auction),
     )
 
 
@@ -1272,6 +1633,20 @@ def _same(offer: Offer, positives: frozenset[str], negative: str) -> bool:
 
 def _prices(offers: list[Offer]) -> list[int]:
     return sorted(offer.price for offer in offers if offer.price != 1)
+
+
+def _offer_percentile(offers: list[Offer], portion: float, logarithmic: bool = False) -> float:
+    selected = [offer for offer in offers if offer.price != 1]
+    if any(offer.weight > 0 for offer in selected):
+        return _weighted_percentile(
+            [
+                (math.log(offer.price) if logarithmic else float(offer.price), offer.weight)
+                for offer in selected
+            ],
+            portion,
+        )
+    prices = [math.log(offer.price) if logarithmic else offer.price for offer in selected]
+    return _percentile(prices, portion)
 
 
 def _sample(offers: list[Offer]) -> list[int]:

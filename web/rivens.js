@@ -381,6 +381,9 @@ function paintEstimate(estimate) {
 }
 
 function paintQuoteDetails(target, payload) {
+  const uncertain = Boolean(payload?.uncertain);
+  target.classList.toggle("is-uncertain", uncertain);
+  target.parentElement?.classList.toggle("has-uncertain", uncertain);
   if (!payload || !Number.isInteger(payload.estimate)) {
     target.hidden = true;
     target.textContent = "";
@@ -695,6 +698,11 @@ function paintRollHelperList(target, rows) {
       item.dataset.slug = row.slug;
       const name = document.createElement("span");
       name.className = "roll-helper-stat";
+      const nameText = document.createElement("span");
+      nameText.className = "roll-helper-name";
+      const markers = document.createElement("span");
+      markers.className = "roll-helper-markers";
+      name.append(nameText, markers);
       const refresh = document.createElement("button");
       refresh.type = "button";
       refresh.className = "roll-helper-refresh";
@@ -709,8 +717,15 @@ function paintRollHelperList(target, rows) {
       value.appendChild(count);
       item.append(name, refresh, value);
     }
-    const name = item.querySelector(".roll-helper-stat");
+    const name = item.querySelector(".roll-helper-name");
     if (name.textContent !== row.name) name.textContent = row.name;
+    const markers = item.querySelector(".roll-helper-markers");
+    const codes = Array.isArray(row.markers) ? row.markers : [];
+    const tooltip = codes.map((code) => row.notes?.[code]).filter(Boolean).join("\n");
+    markers.textContent = codes.join("");
+    markers.title = tooltip;
+    markers.setAttribute("aria-label", tooltip);
+    markers.hidden = codes.length === 0;
     const refresh = item.querySelector(".roll-helper-refresh");
     refresh.title = `Обновить «${row.name}»`;
     refresh.setAttribute("aria-label", `Обновить «${row.name}»`);

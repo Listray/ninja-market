@@ -17,6 +17,7 @@ from market import MarketAuthError, MarketClient, MarketError, MarketWsSession, 
 from orders import OrderScanner
 from session import Sessions
 from store import Store
+from riven_archive import RivenArchive
 from rivens import RivenBook
 from trading import STRATEGIES, TradeBook
 from vosfor import VosforBook
@@ -97,7 +98,7 @@ scanner = OrderScanner(scan_client, store, inbox)
 sessions = Sessions(store)
 flip = FlipScanner(flip_client, store, inbox, scanner)
 trade = TradeBook(trade_client, store, inbox, scanner, sessions)
-rivens = RivenBook(client, inbox)
+rivens = RivenBook(client, inbox, archive=RivenArchive())
 vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
 
@@ -929,6 +930,7 @@ def start_server(open_browser: bool = True):
         opener.daemon = True
         opener.start()
     _resume_session()
+    rivens.start_archive()
     threading.Thread(target=_initial_refresh, daemon=True).start()
     threading.Thread(target=_keep_fresh, daemon=True).start()
     scanner.enqueue(store.part_slugs())

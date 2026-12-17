@@ -42,11 +42,11 @@ def fodder():
     return [offer(f"fodder-{price}", price) for price in (10, 11, 12, 13, 14)]
 
 
-def model(coefficients, negatives=None):
+def model(coefficients, negatives=None, support=10):
     return {
         "coefficients": coefficients,
         "negativeCoefficients": negatives or {},
-        "support": {key: 10 for key in coefficients},
+        "support": {key: support for key in coefficients},
         "count": 30,
         "spread": 0.3,
     }
@@ -65,7 +65,7 @@ assert unrelated["estimate"] == 11 and unrelated["kind"] == "fodder", unrelated
 print("2. слабый 3+1 и чужие дорогие роллы не поднимают базу — ок")
 
 training = list(fodder())
-for index in range(12):
+for index in range(40):
     training.append(offer(f"cheap-{index}", 12 + index % 3, ("cheap1", "cheap2", "cheap3"), "n"))
     training.append(offer(f"crit-{index}", 120 + index % 3, ("critical_chance", "multishot", "cheap3"), "n"))
 valuable = quote_info(row(("critical_chance", "multishot", "cheap3"), "other_negative"), training)
@@ -74,7 +74,7 @@ assert any("critical_chance" in line for line in valuable["explanation"]), valua
 print("3. два дорогих стата сохраняют премию без точного аналога — ок")
 
 exact_book = fodder() + [offer("exact", 1000, ("x", "y", "z"), "n")]
-with patch("rivens._fit_premiums", return_value=None), patch("rivens._quality_error", return_value=""):
+with patch("rivens._fit_premiums", return_value=None), patch("rivens._quality_error", return_value=""), patch("rivens._unknown_stats", return_value=[]), patch("rivens.ROLL_PREMIUM", 0):
     single = quote_info(row(), exact_book)
     expected = round(11 * (1000 / 11) ** (1 / 9))
     assert single["estimate"] == expected, (single, expected)
@@ -86,7 +86,7 @@ print("4. вес точных аналогов n / (n + 8) — ок")
 
 normal_book = fodder() + [offer(f"normal-{index}", price, ("x", "y", "z"), "n") for index, price in enumerate((100, 105, 110))]
 joke_book = normal_book + [offer("joke", 10000, ("x", "y", "z"), "n")]
-with patch("rivens._fit_premiums", return_value=None), patch("rivens._quality_error", return_value=""):
+with patch("rivens._fit_premiums", return_value=None), patch("rivens._quality_error", return_value=""), patch("rivens._unknown_stats", return_value=[]), patch("rivens.ROLL_PREMIUM", 0):
     normal = quote_info(row(), normal_book)
     joke = quote_info(row(), joke_book)
 assert joke["estimate"] <= normal["estimate"] * 1.25, (normal, joke)
@@ -119,7 +119,7 @@ euphona_model = model(
 with patch("rivens._fit_premiums", return_value=euphona_model):
     screenshot = quote_info(row(("reload_speed", "critical_chance", "zoom"), "impact_damage"), fodder())
 assert screenshot["estimate"] == 11 and screenshot["kind"] == "fodder", screenshot
-assert screenshot["low"] == 10 and "Сильных плюсов: 1 из 3" in screenshot["explanation"][1], screenshot
+assert screenshot["low"] == 10 and screenshot["uncertain"] is True and "недостаточно данных" in screenshot["explanation"][1], screenshot
 print("8. один дорогой плюс и два мусорных не спасаются минусом — ок")
 
 tonkor_model = model(
@@ -137,6 +137,8 @@ tonkor_model = model(
 with patch("rivens._fit_premiums", return_value=tonkor_model):
     tonkor_bad = quote_info(row(("base_damage_/_melee_damage", "electric_damage", "status_chance"), "recoil"), fodder())
     tonkor_mixed = quote_info(row(("base_damage_/_melee_damage", "multishot", "status_chance"), "recoil"), fodder())
+supported_tonkor_model = {**tonkor_model, "support": {key: 30 for key in tonkor_model["support"]}}
+with patch("rivens._fit_premiums", return_value=supported_tonkor_model):
     tonkor_good = quote_info(row(("base_damage_/_melee_damage", "multishot", "electric_damage"), "recoil"), fodder())
 assert tonkor_bad["kind"] == tonkor_mixed["kind"] == "fodder", (tonkor_bad, tonkor_mixed)
 assert tonkor_bad["estimate"] == tonkor_mixed["estimate"] == 11, (tonkor_bad, tonkor_mixed)
@@ -144,7 +146,7 @@ assert tonkor_good["kind"] == "roll" and tonkor_good["estimate"] > 11, tonkor_go
 print("9. пороги Tonkor зависят от силы его лучших статов — ок")
 
 positive_coefficients = {"+x": 1.0, "+y": 0.8, "+z": 0.4, "+critical_chance": 0.0, "+other": 0.1}
-negative_model = model(positive_coefficients, {"critical_chance": 0.8, "other": 0.0})
+negative_model = model(positive_coefficients, {"critical_chance": 0.8, "other": 0.0}, support=30)
 with patch("rivens._fit_premiums", return_value=negative_model):
     special = quote_info(row(("x", "y", "z"), "critical_chance"), fodder())
     ordinary = quote_info(row(("x", "y", "z"), "other"), fodder())
@@ -153,7 +155,7 @@ assert special["estimate"] > ordinary["estimate"] > 11, (special, ordinary)
 assert any("Негатив" in line and "critical_chance" in line for line in special["explanation"]), special["explanation"]
 print("10. особый минус добавляет цену, но другой подходящий минус тоже допускает дорогой ролл — ок")
 
-bad_negative_model = model({**positive_coefficients, "+critical_chance": 1.0}, {"critical_chance": 0.8})
+bad_negative_model = model({**positive_coefficients, "+critical_chance": 1.0}, {"critical_chance": 0.8}, support=30)
 with patch("rivens._fit_premiums", return_value=bad_negative_model):
     bad_negative = quote_info(row(("x", "y", "z"), "critical_chance"), fodder())
 assert bad_negative["kind"] == "fodder" and bad_negative["estimate"] == 11, bad_negative
@@ -507,7 +509,7 @@ assert SPLICED_RECIPES["weak_point_damage"] == (
 )
 print("24. Полный справочник: 18 комбинированных статов и 22 рецепта — ок")
 
-spliced_model = model({"+blast": 0.5, "+reload_speed": 0.25, "+zoom": 0.25})
+spliced_model = model({"+blast": 0.5, "+reload_speed": 0.25, "+zoom": 0.25}, support=30)
 with patch("rivens._fit_premiums", return_value=spliced_model):
     spliced_quote = quote_info(row(("blast", "reload_speed", "zoom"), "n"), fodder())
 assert spliced_quote["kind"] == "roll" and spliced_quote["estimate"] > 11, spliced_quote

@@ -132,7 +132,7 @@ function renderCard(row) {
   ratio.className = "vos-ratio";
   const ratioValue = document.createElement("strong");
   ratioValue.textContent = ratioFormat.format(row.perPlat);
-  ratio.append(ratioValue, " мистиков/пл.");
+  ratio.append(ratioValue, " мистиков ранга 0/пл.");
 
   const price = document.createElement("p");
   price.className = "vos-price";

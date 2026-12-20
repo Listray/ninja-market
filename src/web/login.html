@@ -10,7 +10,6 @@
   <main class="gate">
     <a class="logo" href="/home">Ninja Market</a>
     <h1>Вход</h1>
-    <p class="hint">Почта и пароль уходят в маркет один раз и здесь не сохраняются. «Запомнить меня» оставляет только токен входа на этом компьютере.</p>
     <form id="login" class="gate-form">
       <label>Почта или имя<input name="email" type="text" autocomplete="username" required></label>
       <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
@@ -18,6 +17,14 @@
       <p id="login-error" class="error" hidden></p>
       <button type="submit" class="refresh">Войти</button>
     </form>
+    <section id="oauth" class="oauth">
+      <div class="gate-divider"><span>или войти через</span></div>
+      <div class="oauth-buttons">
+        <button type="button" class="chip oauth-button" data-oauth="steam">Steam</button>
+        <button type="button" class="chip oauth-button" data-oauth="discord">Discord</button>
+        <button type="button" class="chip oauth-button" data-oauth="xbox">Xbox</button>
+      </div>
+    </section>
     <button type="button" id="guest" class="chip">Войти как гость</button>
   </main>
   <script src="/shell.js"></script>
@@ -47,6 +54,19 @@
         return;
       }
       location.href = "/home";
+    });
+    const oauthButtons = Array.from(document.querySelectorAll("[data-oauth]"));
+    const oauthError = new URLSearchParams(location.search).get("oauth");
+    if (oauthError) {
+      error.hidden = false;
+      error.textContent = oauthError;
+    }
+    oauthButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        const remember = document.querySelector('[name="remember"]').checked;
+        const provider = encodeURIComponent(button.dataset.oauth);
+        location.href = `/oauth/start?provider=${provider}&remember=${remember ? 1 : 0}`;
+      });
     });
     document.querySelector("#guest").addEventListener("click", async () => {
       await fetch("/api/guest", { method: "POST" });

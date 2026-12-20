@@ -6,7 +6,7 @@
   <title>Портфель — Ninja Market</title>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body data-warm>
+<body>
   <header class="top">
     <div class="brand">
       <a class="logo" href="/home">Ninja Market</a>
@@ -97,19 +97,17 @@
     <form class="modal-card edit-card" id="edit-form">
       <h2 id="edit-name"></h2>
       <img id="edit-image" class="edit-image" alt="">
-      <div class="edit-auto">
-        <label class="check-line"><input id="edit-auto" type="checkbox"> Автоследование стратегии</label>
-        <select id="edit-strategy" hidden></select>
-      </div>
-      <label>Цена за единицу<input id="edit-price" inputmode="numeric" autocomplete="off"></label>
+      <label>Стратегия<select id="edit-strategy"></select></label>
+      <label id="edit-price-label">Цена за единицу<input id="edit-price" inputmode="numeric" autocomplete="off"></label>
       <label>Количество<input id="edit-quantity" inputmode="numeric" autocomplete="off"></label>
+      <label id="edit-pin-label" class="check-line"><input id="edit-pin" type="checkbox"> Сохранять в портфеле после продажи</label>
       <label id="edit-rank-label">Ранг<input id="edit-rank" inputmode="numeric" autocomplete="off"></label>
       <p id="edit-rank-hint" class="hint"></p>
       <p id="edit-error" class="error" hidden></p>
       <div class="modal-actions">
         <button type="button" id="edit-delete" class="chip is-danger">Удалить ордер</button>
         <button type="button" id="edit-cancel" class="chip">Отмена</button>
-        <button type="submit" class="refresh">Обновить</button>
+        <button type="submit" id="edit-submit" class="refresh">Обновить</button>
       </div>
     </form>
   </div>

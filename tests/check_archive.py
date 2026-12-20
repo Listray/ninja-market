@@ -1,4 +1,5 @@
 """Проверки постоянного архива и фонового покрытия разломов без сети."""
+import _bootstrap
 import sqlite3
 import tempfile
 import time

@@ -40,10 +40,21 @@
         mask: true,
       },
       {
+        href: "/vosfor",
+        title: "Восфоронатор",
+        text: "Где за платину больше всего восфора.",
+        need: "guest",
+        rarity: "vosfor",
+        drain: "14",
+        polarity: "/polarity/unairu.svg",
+        image: "/marks/vosfor.png",
+      },
+      {
         href: "/trade",
         title: "Портфель",
         text: "Ваши ордера продажи по группам и стратегиям.",
         need: "user",
+        row: 2,
         rarity: "rare",
         drain: "12",
         polarity: "/polarity/vazarin.svg",
@@ -54,21 +65,12 @@
         title: "Моды разлома",
         text: "Оценка и размещение модов разлома.",
         need: "user",
+        row: 2,
         rarity: "legendary",
         drain: "18",
         polarity: "/polarity/zenurik.svg",
         image: "/marks/riven.svg",
         symbol: true,
-      },
-      {
-        href: "/vosfor",
-        title: "Восфоронатор",
-        text: "Где за платину больше всего восфора.",
-        need: "guest",
-        rarity: "vosfor",
-        drain: "14",
-        polarity: "/polarity/unairu.svg",
-        image: "/marks/vosfor.png",
       },
     ];
 
@@ -119,12 +121,24 @@
     function renderModules(kind) {
       const root = document.querySelector("#modules");
       root.replaceChildren();
-      for (const module of modules) {
+      const visible = modules.filter((module) => kind === "user" || module.need !== "user");
+      const ordered = [
+        ...visible.filter((module) => module.row !== 2),
+        ...visible.filter((module) => module.row === 2),
+      ];
+      let secondRow = false;
+      for (const module of ordered) {
+        if (module.row === 2 && !secondRow) {
+          const breakLine = document.createElement("span");
+          breakLine.className = "module-break";
+          breakLine.setAttribute("aria-hidden", "true");
+          root.appendChild(breakLine);
+          secondRow = true;
+        }
         const built = Boolean(module.href);
-        const sealed = built && module.need === "user" && kind !== "user";
-        const ready = built && !sealed;
+        const ready = built;
         const card = document.createElement(ready ? "a" : "div");
-        card.className = `mod-card rarity-${module.rarity}` + (sealed ? " is-sealed" : "");
+        card.className = `mod-card rarity-${module.rarity}`;
         if (ready) card.href = module.href;
         if (!ready) card.setAttribute("aria-disabled", "true");
 
@@ -148,7 +162,7 @@
         title.textContent = module.title;
         const text = document.createElement("p");
         text.className = "mod-effect";
-        text.textContent = sealed ? "Нужен вход." : module.text;
+        text.textContent = module.text;
         const ranks = document.createElement("span");
         ranks.className = "mod-ranks";
         for (let pip = 0; pip < 5; pip += 1) {

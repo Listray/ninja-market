@@ -1,4 +1,5 @@
 """Проверки общей базы, восстановления линковки и истёкшей сессии без сети."""
+import _bootstrap
 import http.client
 import io
 import json
@@ -285,9 +286,24 @@ for failure in (
             raise AssertionError("сбой сети/5xx не должен считаться истёкшей сессией")
         except MarketError:
             pass
+not_verified = urllib.error.HTTPError(
+    "https://example.test",
+    401,
+    "Unauthorized",
+    None,
+    io.BytesIO(b'{"error":"app.auth.user.notVerified"}'),
+)
+with patch.object(urllib.request, "urlopen", side_effect=not_verified):
+    try:
+        client.me("token-not-verified")
+        raise AssertionError("notVerified должен давать понятную ошибку")
+    except MarketAuthError:
+        raise AssertionError("notVerified не должен удалять сессию")
+    except MarketError as exc:
+        assert "не подтверждён" in str(exc), exc
 assert seen == ["token-401"], seen
 set_auth_error_handler(None)
-print("6. только подтверждённый HTTP 401 инициирует выход — ок")
+print("6. только подтверждённый HTTP 401 инициирует выход, notVerified сохраняет сессию — ок")
 
 import app
 

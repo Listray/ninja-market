@@ -17,10 +17,13 @@ const editEl = document.querySelector("#edit");
 const editForm = document.querySelector("#edit-form");
 const editName = document.querySelector("#edit-name");
 const editImage = document.querySelector("#edit-image");
-const editAuto = document.querySelector("#edit-auto");
 const editStrategy = document.querySelector("#edit-strategy");
+const editPriceLabel = document.querySelector("#edit-price-label");
 const editPrice = document.querySelector("#edit-price");
 const editQuantity = document.querySelector("#edit-quantity");
+const editPinLabel = document.querySelector("#edit-pin-label");
+const editPin = document.querySelector("#edit-pin");
+const editSubmit = document.querySelector("#edit-submit");
 const editRankLabel = document.querySelector("#edit-rank-label");
 const editRank = document.querySelector("#edit-rank");
 const editRankHint = document.querySelector("#edit-rank-hint");
@@ -198,15 +201,10 @@ editForm.addEventListener("submit", (event) => {
   event.preventDefault();
   saveEdit();
 });
-editAuto.addEventListener("change", () => {
-  if (editAuto.checked && editPrice.value && editPrice.value !== "9999") state.typedPrice = editPrice.value;
-  applyAuto(editAuto.checked, editStrategy.dataset.chosen || "balanced");
-});
 editStrategy.addEventListener("change", () => {
-  editStrategy.dataset.chosen = editStrategy.value;
+  applyStrategy(editStrategy.value);
 });
 for (const [value, label] of STRATEGIES) {
-  if (value === "manual") continue;
   const option = document.createElement("option");
   option.value = value;
   option.textContent = label;
@@ -1070,6 +1068,7 @@ function arrange(list) {
 function renderRow(row, depth, edge) {
   const tr = document.createElement("tr");
   tr.dataset.depth = String(depth);
+  if (row.completed) tr.classList.add("is-completed");
   if (edge) tr.classList.add(edge === "top" ? "is-link-top" : "is-link-bottom");
   const name = document.createElement("td");
   const wrap = document.createElement("div");
@@ -1103,7 +1102,12 @@ function renderRow(row, depth, edge) {
     variant.textContent = row.variant;
     wrap.appendChild(variant);
   }
-  if (!row.visible) {
+  if (row.completed) {
+    const pinned = document.createElement("span");
+    pinned.className = "rank pinned-label";
+    pinned.textContent = "закреплено";
+    wrap.appendChild(pinned);
+  } else if (!row.visible) {
     const hidden = document.createElement("span");
     hidden.className = "rank";
     hidden.textContent = row.held === "price"
@@ -1126,17 +1130,23 @@ function renderRow(row, depth, edge) {
     option.selected = row.strategy === value;
     select.appendChild(option);
   }
+  select.disabled = Boolean(row.completed);
   select.addEventListener("change", () => saveStrategy(row.id, select.value));
   const strategy = document.createElement("td");
   strategy.appendChild(select);
+  const price = textCell(row.pricePending ? "?" : amount(row.price));
+  if (row.pricePending) {
+    price.className = "price-pending";
+    price.title = "Цена будет рассчитана автоматически";
+  }
   tr.append(
     name,
     actions,
-    textCell(amount(row.price)),
+    price,
     textCell(amount(row.quantity)),
     strategy,
   );
-  bindOrderDrag(tr, row.id, row.linkId || "");
+  if (!row.completed) bindOrderDrag(tr, row.id, row.linkId || "");
   bindDrop(tr, row.groupId || "");
   return tr;
 }
@@ -1144,6 +1154,12 @@ function renderRow(row, depth, edge) {
 function rowActions(row) {
   const box = document.createElement("span");
   box.className = "row-actions";
+  if (row.completed) {
+    const repeat = iconButton("Выставить снова", plusIcon(), () => repeatOrder(row));
+    repeat.title = "Выставить снова в количестве 1";
+    box.appendChild(repeat);
+    return box;
+  }
   const sold = iconButton("Продано", soldIcon(), () => sellOrder(row.id));
   const edit = iconButton("Изменить", pencilIcon(), () => openEdit(row));
   box.append(sold, edit);
@@ -1178,6 +1194,18 @@ async function sellOrder(id) {
   await postAction("/api/trade/sold", id);
 }
 
+async function repeatOrder(row) {
+  const payload = await post("/api/trade/repeat", {
+    id: row.id,
+    price: row.price,
+    quantity: 1,
+    strategy: row.strategy,
+  });
+  if (!payload) return;
+  state.board = payload;
+  render(true);
+}
+
 async function postAction(url, id, closeEditor) {
   const payload = await post(url, { id });
   if (!payload) return;
@@ -1196,11 +1224,14 @@ function openEdit(row) {
   const picture = row.icon || row.thumb || "";
   editImage.hidden = !picture;
   editImage.src = picture;
-  state.typedPrice = row.price == null || Number(row.price) === 9999 ? "" : String(row.price);
+  state.typedPrice = row.pricePending || row.price == null ? "" : String(row.price);
   editQuantity.value = row.quantity == null ? "" : String(row.quantity);
-  const auto = Boolean(row.strategy && row.strategy !== "manual");
-  editStrategy.dataset.chosen = auto ? row.strategy : "";
-  applyAuto(auto, auto ? row.strategy : "balanced");
+  editStrategy.value = row.strategy || "manual";
+  applyStrategy(editStrategy.value);
+  editPinLabel.hidden = false;
+  editPin.checked = Boolean(row.pinned);
+  editDelete.textContent = "Удалить ордер";
+  editSubmit.textContent = "Обновить";
   const ranked = Number.isInteger(row.rank) && Number.isInteger(row.maxRank);
   editRankLabel.hidden = !ranked;
   editRankHint.hidden = !ranked;
@@ -1210,21 +1241,12 @@ function openEdit(row) {
   }
   showEditError("");
   editEl.hidden = false;
-  if (editPrice.disabled) editQuantity.focus();
-  else editPrice.focus();
+  editQuantity.focus();
 }
 
-function applyAuto(on, strategy) {
-  editAuto.checked = on;
-  editStrategy.hidden = !on;
-  editPrice.disabled = on;
-  editPrice.placeholder = on ? "Цена выставится автоматически" : "";
-  if (on) {
-    editStrategy.value = strategy || "balanced";
-    editPrice.value = "";
-    return;
-  }
-  editPrice.value = state.typedPrice;
+function applyStrategy(strategy) {
+  editPriceLabel.hidden = strategy !== "manual";
+  editPrice.value = strategy === "manual" ? state.typedPrice : "";
 }
 
 function closeEdit() {
@@ -1239,19 +1261,14 @@ function showEditError(text) {
 }
 
 async function saveEdit() {
-  const auto = editAuto.checked;
-  const price = auto ? null : countInput(editPrice.value, 1);
+  const strategy = editStrategy.value;
+  const price = strategy === "manual" ? countInput(editPrice.value, 1) : null;
   const quantity = countInput(editQuantity.value, 1);
-  if ((!auto && price == null) || quantity == null) {
+  if ((strategy === "manual" && price == null) || quantity == null) {
     showEditError("Цена и количество — целые числа от 1.");
     return;
   }
-  const body = {
-    id: state.editing,
-    price,
-    quantity,
-    strategy: auto ? editStrategy.value : "manual",
-  };
+  const body = { id: state.editing, price, quantity, strategy, pinned: editPin.checked };
   if (!editRankLabel.hidden) {
     const rank = countInput(editRank.value, 0);
     if (rank == null) {

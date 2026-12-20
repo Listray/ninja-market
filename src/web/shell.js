@@ -53,6 +53,19 @@ dock.innerHTML = `
   </div>
 `;
 document.body.appendChild(dock);
+if (location.pathname === "/login") dock.hidden = true;
+
+const versionEl = document.createElement("span");
+versionEl.className = "app-version";
+versionEl.hidden = true;
+document.body.appendChild(versionEl);
+fetch("/api/version")
+  .then((response) => response.ok ? response.json() : Promise.reject(new Error("version")))
+  .then((payload) => {
+    versionEl.textContent = `v${payload.version}`;
+    versionEl.hidden = false;
+  })
+  .catch(() => {});
 
 const toastEl = dock.querySelector("#toast");
 const inboxEl = dock.querySelector("#inbox");
@@ -775,75 +788,3 @@ document.addEventListener("pointerout", (event) => {
   resetTilt(tiltedCard);
   tiltedCard = null;
 });
-
-const warmEl = document.createElement("div");
-warmEl.className = "warm";
-warmEl.hidden = true;
-warmEl.innerHTML = `
-  <div class="warm-card">
-    <h2>Загружаем данные аккаунта</h2>
-    <p class="hint">Портфель и моды разлома. Страницы откроются, как только всё будет на месте.</p>
-    <div class="warm-track"><div id="warm-fill" class="warm-fill"></div></div>
-    <p id="warm-note" class="hint"></p>
-    <p id="warm-error" class="error" hidden></p>
-    <button id="warm-skip" class="warm-skip" type="button">Продолжить без ожидания</button>
-  </div>
-`;
-document.body.appendChild(warmEl);
-const warmFillEl = warmEl.querySelector("#warm-fill");
-const warmNoteEl = warmEl.querySelector("#warm-note");
-const warmErrorEl = warmEl.querySelector("#warm-error");
-const warmSkipEl = warmEl.querySelector("#warm-skip");
-// Экран прогрева нужен только модулям, которые тянут данные аккаунта.
-const warmNeeded = document.body.hasAttribute("data-warm");
-// Пропуск помним в пределах вкладки и эпохи (запуска сервера): новый запуск
-// приложения — новый прогрев, и старый пропуск не должен его скрывать.
-let warmEpoch = "";
-const warmSkipped = () => warmEpoch && sessionStorage.getItem("warm-skip-epoch") === warmEpoch;
-warmSkipEl.addEventListener("click", () => {
-  if (warmEpoch) sessionStorage.setItem("warm-skip-epoch", warmEpoch);
-  warmEl.hidden = true;
-});
-
-async function checkWarmup() {
-  if (!warmNeeded) return;
-  let payload;
-  try {
-    const response = await fetch("/api/warmup", { credentials: "include" });
-    if (!response.ok) return;
-    payload = await response.json();
-  } catch (error) {
-    return;
-  }
-  if (payload.epoch) warmEpoch = payload.epoch;
-  if (payload.guest || payload.done || warmSkipped()) {
-    warmEl.hidden = true;
-    return;
-  }
-  warmEl.hidden = false;
-  warmFillEl.style.width = `${payload.percent || 0}%`;
-  const parts = [];
-  const trade = payload.trade;
-  if (trade) {
-    if (trade.stage === "orders") parts.push("портфель: получаю список ордеров");
-    else if (trade.stage === "items") parts.push(`портфель: предметы ${trade.itemsDone || 0}/${trade.itemsTotal || 0}`);
-    else if (trade.stage === "done") parts.push("портфель готов");
-    else parts.push(`портфель ${trade.doneCount || 0}/${trade.total || 0}`);
-  }
-  const rivens = payload.rivens;
-  if (rivens) {
-    if (rivens.stage === "dictionaries") parts.push("моды разлома: справочники");
-    else if (rivens.stage === "auctions") {
-      parts.push((rivens.auctionsTotal || 0) > 0 ? `моды разлома: аукционы ${rivens.auctionsDone || 0}/${rivens.auctionsTotal}` : "моды разлома: получаю аукционы");
-    }
-    else if (rivens.stage === "done") parts.push("моды разлома готовы");
-    else parts.push(`моды разлома ${rivens.doneCount || 0}/${rivens.total || 0}`);
-  }
-  warmNoteEl.textContent = parts.join(" · ");
-  const errors = [payload.trade && payload.trade.error, payload.rivens && payload.rivens.error].filter(Boolean);
-  warmErrorEl.hidden = !errors.length;
-  warmErrorEl.textContent = errors.join(" ");
-}
-
-checkWarmup();
-setInterval(checkWarmup, 700);

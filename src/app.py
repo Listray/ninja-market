@@ -1,4 +1,4 @@
-"""Локальная страница с таблицей дукатов. Запуск: python app.py"""
+"""Локальная страница с таблицей дукатов. Запуск: python src/app.py"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import logging
 import sys
 import threading
 import time
+import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,6 +22,8 @@ from riven_archive import RivenArchive
 from rivens import RivenBook
 from trading import STRATEGIES, TradeBook
 from vosfor import VosforBook
+from version import app_version
+import traffic
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,9 +38,6 @@ for _stream in (sys.stdout, sys.stderr):
 
 HOST = "127.0.0.1"
 PORT = 8734
-# Метка запуска процесса: «пропустить прогрев» действует только в рамках неё.
-EPOCH = str(int(time.time()))
-_warm_peak = 0
 
 
 class QuietServer(ThreadingHTTPServer):
@@ -49,34 +49,34 @@ class QuietServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 PAGES = {
-    "/login": "web/login.html",
-    "/home": "web/home.html",
-    "/ducats": "web/index.html",
-    "/flip": "web/flip.html",
-    "/trade": "web/trade.html",
-    "/rivens": "web/rivens.html",
-    "/vosfor": "web/vosfor.html",
+    "/login": "src/web/login.html",
+    "/home": "src/web/home.html",
+    "/ducats": "src/web/index.html",
+    "/flip": "src/web/flip.html",
+    "/trade": "src/web/trade.html",
+    "/rivens": "src/web/rivens.html",
+    "/vosfor": "src/web/vosfor.html",
 }
 FILES = {
-    "/app.js": ("web/app.js", "text/javascript; charset=utf-8"),
-    "/shell.js": ("web/shell.js", "text/javascript; charset=utf-8"),
-    "/flip.js": ("web/flip.js", "text/javascript; charset=utf-8"),
-    "/trade.js": ("web/trade.js", "text/javascript; charset=utf-8"),
-    "/rivens.js": ("web/rivens.js", "text/javascript; charset=utf-8"),
-    "/vosfor.js": ("web/vosfor.js", "text/javascript; charset=utf-8"),
-    "/style.css": ("web/style.css", "text/css; charset=utf-8"),
-    "/marks/ducats.png": ("web/marks/ducats.png", "image/png"),
-    "/marks/flip.png": ("web/marks/flip.png", "image/png"),
-    "/marks/vosfor.png": ("web/marks/vosfor.png", "image/png"),
-    "/marks/riven.svg": ("web/marks/riven.svg", "image/svg+xml"),
-    "/marks/platinum.png": ("web/marks/platinum.png", "image/png"),
-    "/polarity/madurai.svg": ("web/polarity/madurai.svg", "image/svg+xml"),
-    "/polarity/naramon.svg": ("web/polarity/naramon.svg", "image/svg+xml"),
-    "/polarity/vazarin.svg": ("web/polarity/vazarin.svg", "image/svg+xml"),
-    "/polarity/zenurik.svg": ("web/polarity/zenurik.svg", "image/svg+xml"),
-    "/polarity/unairu.svg": ("web/polarity/unairu.svg", "image/svg+xml"),
-    "/polarity/penjaga.svg": ("web/polarity/penjaga.svg", "image/svg+xml"),
-    "/polarity/umbra.svg": ("web/polarity/umbra.svg", "image/svg+xml"),
+    "/app.js": ("src/web/app.js", "text/javascript; charset=utf-8"),
+    "/shell.js": ("src/web/shell.js", "text/javascript; charset=utf-8"),
+    "/flip.js": ("src/web/flip.js", "text/javascript; charset=utf-8"),
+    "/trade.js": ("src/web/trade.js", "text/javascript; charset=utf-8"),
+    "/rivens.js": ("src/web/rivens.js", "text/javascript; charset=utf-8"),
+    "/vosfor.js": ("src/web/vosfor.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("src/web/style.css", "text/css; charset=utf-8"),
+    "/marks/ducats.png": ("assets/marks/ducats.png", "image/png"),
+    "/marks/flip.png": ("assets/marks/flip.png", "image/png"),
+    "/marks/vosfor.png": ("assets/marks/vosfor.png", "image/png"),
+    "/marks/riven.svg": ("assets/marks/riven.svg", "image/svg+xml"),
+    "/marks/platinum.png": ("assets/marks/platinum.png", "image/png"),
+    "/polarity/madurai.svg": ("assets/polarity/madurai.svg", "image/svg+xml"),
+    "/polarity/naramon.svg": ("assets/polarity/naramon.svg", "image/svg+xml"),
+    "/polarity/vazarin.svg": ("assets/polarity/vazarin.svg", "image/svg+xml"),
+    "/polarity/zenurik.svg": ("assets/polarity/zenurik.svg", "image/svg+xml"),
+    "/polarity/unairu.svg": ("assets/polarity/unairu.svg", "image/svg+xml"),
+    "/polarity/penjaga.svg": ("assets/polarity/penjaga.svg", "image/svg+xml"),
+    "/polarity/umbra.svg": ("assets/polarity/umbra.svg", "image/svg+xml"),
 }
 
 store = Store()
@@ -101,6 +101,7 @@ trade = TradeBook(trade_client, store, inbox, scanner, sessions)
 rivens = RivenBook(client, inbox, archive=RivenArchive())
 vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
+oauth_controller = None
 
 
 def _expire_market_token(token: str) -> None:
@@ -115,6 +116,21 @@ def _expire_market_token(token: str) -> None:
 
 
 set_auth_error_handler(_expire_market_token)
+
+
+def _request_lane(path: str) -> str:
+    for prefix, lane in (
+        ("/api/trade", "trade"),
+        ("/api/rivens", "rivens"),
+        ("/api/flip", "flip"),
+        ("/api/vosfor", "vosfor"),
+        ("/api/orders", "orders"),
+        ("/api/board", "orders"),
+        ("/api/live", "orders"),
+    ):
+        if path.startswith(prefix):
+            return lane
+    return "interactive"
 
 
 def view() -> dict:
@@ -151,6 +167,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:
+        set_lane(_request_lane(self.path.split("?", 1)[0]))
         try:
             self._do_GET()
         except MarketAuthError:
@@ -178,6 +195,31 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/":
             self._redirect("/home" if self._session() else "/login")
+            return
+        if path == "/oauth/start":
+            if oauth_controller is None:
+                self._redirect("/login?oauth=" + urllib.parse.quote("Внешний вход доступен только в desktop-версии"))
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            provider = query.get("provider", [""])[0]
+            remember = query.get("remember") == ["1"]
+            result = oauth_controller.start_oauth(provider, remember)
+            if result.get("error"):
+                self._redirect("/login?oauth=" + urllib.parse.quote(result["error"]))
+            else:
+                self._redirect(result["url"])
+            return
+        if path == "/desktop/oauth":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            session_id = query.get("session", [""])[0]
+            session = sessions.get(session_id)
+            if not session or session.get("kind") != "user":
+                self._redirect("/login?oauth=" + urllib.parse.quote("Сессия входа не найдена"))
+                return
+            self._redirect("/home", session_id=session_id, remember=bool(session.get("remember")))
+            return
+        if path == "/api/version":
+            self._send_json({"version": app_version()})
             return
         if path == "/api/me":
             session = self._session()
@@ -230,32 +272,6 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vosfor":
             self._send_json(vosfor.snapshot())
             return
-        if path == "/api/warmup":
-            global _warm_peak
-            user = self._user()
-            if not user:
-                self._send_json({"done": True, "guest": True, "epoch": EPOCH})
-                return
-            trade_warm = trade.progress()
-            riven_warm = rivens.progress()
-            done = trade_warm["done"] and riven_warm["done"]
-            total = trade_warm["total"] + riven_warm["total"]
-            walked = trade_warm["doneCount"] + riven_warm["doneCount"]
-            if done:
-                percent = 100
-                _warm_peak = 0
-                SCHEDULER.clear_focus()
-            else:
-                SCHEDULER.focus({"trade", "rivens"})
-                # Процент от суммарных шагов, монотонный: total обоих модулей
-                # растёт на лету, без зажима бар бы шёл назад.
-                percent = int(100 * walked / total) if total > 0 else 0
-                if walked == 0:
-                    _warm_peak = 0
-                _warm_peak = max(_warm_peak, percent)
-                percent = _warm_peak
-            self._send_json({"done": done, "percent": percent, "epoch": EPOCH, "trade": trade_warm, "rivens": riven_warm})
-            return
         if path == "/api/rivens":
             user = self._user()
             if not user:
@@ -283,6 +299,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_file(static[0], static[1])
 
     def do_POST(self) -> None:
+        set_lane(_request_lane(self.path.split("?", 1)[0]))
         try:
             self._do_POST()
         except MarketAuthError:
@@ -492,6 +509,26 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("quantity"),
                     payload.get("rank"),
                     payload.get("strategy"),
+                    payload.get("pinned"),
+                )
+            )
+            return
+        if path == "/api/trade/pin":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(trade.set_pinned(str(payload.get("id") or ""), bool(payload.get("pinned"))))
+            return
+        if path == "/api/trade/repeat":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(
+                trade.repeat_order(
+                    str(payload.get("id") or ""),
+                    payload.get("price"),
+                    payload.get("quantity"),
+                    payload.get("strategy"),
                 )
             )
             return
@@ -629,11 +666,7 @@ class Handler(BaseHTTPRequestHandler):
         except MarketError as exc:
             self._send_json({"error": str(exc)}, status=401)
             return
-        session_id = sessions.user(token, name, remember)
-        client.ensure_status_session(token)
-        trade.set_token(token)
-        trade.warmup()
-        rivens.set_token(token)
+        session_id = _activate_user_session(token, name, remember)
         self._send_json(
             sessions.public(sessions.get(session_id)),
             session_id=session_id,
@@ -796,16 +829,22 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def _redirect(self, location: str, session_id: str | None = None, clear: bool = False) -> None:
+    def _redirect(
+        self,
+        location: str,
+        session_id: str | None = None,
+        remember: bool = True,
+        clear: bool = False,
+    ) -> None:
         self.send_response(302)
         self.send_header("Location", location)
         if clear:
             self.send_header("Set-Cookie", "nm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
         elif session_id:
-            self.send_header(
-                "Set-Cookie",
-                f"nm_session={session_id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
-            )
+            cookie = f"nm_session={session_id}; Path=/; HttpOnly; SameSite=Lax"
+            if remember:
+                cookie += "; Max-Age=2592000"
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -853,6 +892,23 @@ class Handler(BaseHTTPRequestHandler):
         self._write(body)
 
 
+def _activate_user_session(token: str, name: str, remember: bool) -> str:
+    session_id = sessions.user(token, name, remember)
+    client.ensure_status_session(token)
+    trade.set_token(token)
+    trade.warmup()
+    rivens.set_token(token)
+    SCHEDULER.focus({"trade", "rivens"})
+    threading.Thread(target=_drop_warmup_focus, daemon=True).start()
+    return session_id
+
+
+def complete_oauth_login(token: str, remember: bool) -> str:
+    me = client.me(token)
+    name = str(me.get("ingameName") or me.get("ingame_name") or "Пользователь")
+    return _activate_user_session(token, name, remember)
+
+
 def store_root():
     from paths import resource_root
 
@@ -873,10 +929,7 @@ def _keep_fresh() -> None:
 
 
 def _drop_warmup_focus() -> None:
-    """Прогрев окончен — снимаем эксклюзивный фокус, не дожидаясь таймаута.
-
-    Нужен, когда браузер пропустил экран прогрева и /api/warmup не опрашивается.
-    """
+    """Снять приоритет первичной загрузки после готовности обоих модулей."""
     for _ in range(600):
         threading.Event().wait(1.0)
         try:
@@ -915,6 +968,7 @@ def _initial_refresh() -> None:
 
 def shutdown() -> None:
     client.close_status_session()
+    traffic.log_traffic()
 
 
 def start_server(open_browser: bool = True):
@@ -929,6 +983,7 @@ def start_server(open_browser: bool = True):
         opener = threading.Timer(0.4, lambda: webbrowser.open(url))
         opener.daemon = True
         opener.start()
+    traffic.start_logger()
     _resume_session()
     rivens.start_archive()
     threading.Thread(target=_initial_refresh, daemon=True).start()

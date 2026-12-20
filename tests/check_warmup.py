@@ -1,8 +1,13 @@
 """Интеграционная проверка прогрева: RivenBook/TradeBook на подменном клиенте маркета."""
+import _bootstrap
+import os
 import tempfile
 import threading
 import time
 from pathlib import Path
+
+tmp = Path(tempfile.mkdtemp())
+os.environ["NINJA_MARKET_DATA"] = str(tmp)
 
 from inbox import Inbox
 from market import SCHEDULER
@@ -109,7 +114,6 @@ def wait_for(predicate, timeout=10, what=""):
     raise AssertionError(f"таймаут ожидания: {what}")
 
 
-tmp = Path(tempfile.mkdtemp())
 # Каталог в тестах пишем во временную папку, чтобы не травить настоящий кэш.
 import catalog
 
@@ -169,5 +173,31 @@ assert stats and isinstance(stats, dict)
 SCHEDULER.focus(set(), seconds=0.01)
 time.sleep(0.02)
 print("3. focus планировщика — ок")
+
+from unittest.mock import patch
+import app
+
+class FakeTrade:
+    def set_token(self, token):
+        self.token = token
+
+    def warmup(self):
+        pass
+
+class FakeRivens:
+    def set_token(self, token):
+        self.token = token
+
+with (
+    patch.object(app, "trade", FakeTrade()),
+    patch.object(app, "rivens", FakeRivens()),
+    patch.object(app.client, "ensure_status_session", return_value=None),
+    patch.object(app, "_drop_warmup_focus", return_value=None),
+):
+    session_id = app._activate_user_session("new-token", "Тест", False)
+    assert session_id
+    assert SCHEDULER._focus_active()
+SCHEDULER.clear_focus()
+print("4. Вход сам назначает приоритет загрузки без /api/warmup — ок")
 
 print("все проверки прогрева прошли")

@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import logging
+import os
+import re
+import sys
+import threading
+import urllib.parse
+
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+if os.name == "nt":
+    import ctypes
+
+    try:
+        set_context = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        set_context.argtypes = [ctypes.c_void_p]
+        set_context.restype = ctypes.c_bool
+        set_context(ctypes.c_void_p(-4))
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAware(2)
+        except (AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()
+
+import app
+import traffic
+import webview
+from market import MarketError
+from paths import data_root, resource_root
+
+
+_JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+
+
+def _find_token(value) -> str:
+    if isinstance(value, str):
+        match = _JWT.search(value)
+        return match.group(0) if match else ""
+    if isinstance(value, dict):
+        for nested in value.values():
+            token = _find_token(nested)
+            if token:
+                return token
+    elif isinstance(value, (list, tuple)):
+        for nested in value:
+            token = _find_token(nested)
+            if token:
+                return token
+    return ""
+
+
+def _header_token(headers: dict) -> str:
+    for name, value in (headers or {}).items():
+        if name.lower() in ("authorization", "set-cookie"):
+            token = _find_token(value)
+            if token:
+                return token
+    return ""
+
+
+def _cookie_token(cookies: list) -> str:
+    for jar in cookies or []:
+        values = jar.values() if hasattr(jar, "values") else []
+        for morsel in values:
+            token = _find_token(getattr(morsel, "value", morsel))
+            if token:
+                return token
+    return ""
+
+
+class DesktopApi:
+    PROVIDERS = {"steam", "discord", "xbox"}
+    PROVIDER_HOSTS = {
+        "steam": {"steamcommunity.com", "steampowered.com"},
+        "discord": {"discord.com", "discordapp.com"},
+        "xbox": {"live.com", "microsoft.com", "microsoftonline.com", "xbox.com"},
+    }
+
+    def __init__(self) -> None:
+        self.main_window = None
+        self._oauth_lock = threading.Lock()
+
+    def start_oauth(self, provider: str, remember: bool = False) -> dict:
+        if provider not in self.PROVIDERS:
+            return {"error": "Неизвестный способ входа"}
+        if self.main_window is None:
+            return {"error": "Вход через внешние сервисы доступен только в desktop-версии"}
+        if not self._oauth_lock.acquire(blocking=False):
+            return {"error": "Вход через внешний сервис уже выполняется"}
+
+        done = threading.Event()
+        completion_lock = threading.Lock()
+        completing = False
+        provider_seen = False
+
+        def finish(payload: dict, navigate: bool = True, only_if_idle: bool = False) -> None:
+            with completion_lock:
+                if done.is_set() or (only_if_idle and completing):
+                    return
+                done.set()
+            self.main_window.events.response_received -= response_received
+            self.main_window.events.loaded -= loaded
+            self._oauth_lock.release()
+            if not navigate:
+                return
+            session_id = payload.get("session")
+            if session_id:
+                target = (
+                    f"http://{app.HOST}:{app.PORT}/desktop/oauth?session="
+                    + urllib.parse.quote(session_id)
+                )
+            else:
+                message = payload.get("error") or "Не удалось войти"
+                target = f"http://{app.HOST}:{app.PORT}/login?oauth=" + urllib.parse.quote(message)
+
+            def navigate_main() -> None:
+                try:
+                    self.main_window.load_url(target)
+                except Exception:
+                    logging.getLogger("desktop").exception("Не удалось вернуться из OAuth")
+
+            navigation = threading.Timer(0.05, navigate_main)
+            navigation.daemon = True
+            navigation.start()
+
+        def complete(token: str) -> None:
+            nonlocal completing
+            with completion_lock:
+                if done.is_set() or completing:
+                    return
+                completing = True
+            try:
+                session_id = app.complete_oauth_login(token, bool(remember))
+            except MarketError as exc:
+                finish({"error": f"Не удалось завершить вход: {exc}"})
+                return
+            except Exception:
+                logging.getLogger("desktop").exception("Не удалось завершить OAuth-вход")
+                finish({"error": "Не удалось завершить вход"})
+                return
+            finish({"session": session_id})
+
+        def response_received(response) -> None:
+            nonlocal provider_seen
+            try:
+                url = urllib.parse.urlsplit(response.url)
+                hostname = url.hostname or ""
+                if any(
+                    hostname == host or hostname.endswith("." + host)
+                    for host in self.PROVIDER_HOSTS[provider]
+                ):
+                    provider_seen = True
+                    logging.getLogger("desktop").info(
+                        "OAuth %s: ответ провайдера, HTTP %s", provider, response.status_code
+                    )
+                    return
+                if hostname != "warframe.market":
+                    return
+                is_accept = url.path.rstrip("/") == f"/auth/{provider}/accept"
+                token = _header_token(response.headers) if is_accept or provider_seen else ""
+                if url.path in ("", "/") or url.path.startswith("/auth/"):
+                    logging.getLogger("desktop").info(
+                        "OAuth %s: %s, HTTP %s, JWT: %s",
+                        provider,
+                        url.path,
+                        response.status_code,
+                        bool(token),
+                    )
+                if token:
+                    complete(token)
+                elif is_accept and response.status_code >= 400:
+                    finish(
+                        {"error": f"Маркет не завершил вход (HTTP {response.status_code})"},
+                        only_if_idle=True,
+                    )
+            except Exception:
+                logging.getLogger("desktop").exception("Ошибка обработки OAuth-ответа")
+                finish({"error": "Не удалось обработать ответ маркета"})
+
+        def read_market_window(window) -> None:
+            for _ in range(20):
+                if done.is_set():
+                    return
+                try:
+                    token = _cookie_token(window.get_cookies())
+                    if not token:
+                        storage = window.evaluate_js(
+                            "Object.fromEntries(Array.from("
+                            "{length: localStorage.length}, (_, i) => "
+                            "[localStorage.key(i), localStorage.getItem(localStorage.key(i))]))"
+                        )
+                        token = _find_token(storage)
+                    if token:
+                        complete(token)
+                        return
+                except Exception:
+                    logging.getLogger("desktop").debug("OAuth-токен пока недоступен", exc_info=True)
+                threading.Event().wait(0.25)
+            logging.getLogger("desktop").warning("OAuth %s: маркет не вернул JWT", provider)
+            finish(
+                {"error": "Маркет не вернул токен входа. Попробуйте ещё раз или войдите другим способом"},
+                only_if_idle=True,
+            )
+
+        def loaded(window) -> None:
+            try:
+                url = urllib.parse.urlsplit(window.get_current_url() or "")
+                if url.hostname in ("127.0.0.1", "localhost") and url.path == "/login":
+                    finish({}, navigate=False)
+                    return
+                hostname = url.hostname or ""
+                if any(
+                    hostname == host or hostname.endswith("." + host)
+                    for host in self.PROVIDER_HOSTS[provider]
+                ):
+                    try:
+                        state = window.evaluate_js(
+                            "({title: document.title, text: (document.body?.innerText || '').length,"
+                            " html: document.documentElement.outerHTML.length})"
+                        )
+                        logging.getLogger("desktop").info(
+                            "OAuth %s: провайдер загружен, title=%r, text=%s, html=%s",
+                            provider,
+                            state.get("title"),
+                            state.get("text"),
+                            state.get("html"),
+                        )
+                    except Exception:
+                        logging.getLogger("desktop").exception("Не удалось прочитать DOM провайдера")
+                    return
+                if hostname != "warframe.market":
+                    return
+                if url.path.rstrip("/") == f"/auth/{provider}/accept" or url.path in ("", "/"):
+                    logging.getLogger("desktop").info("OAuth %s: загружена %s", provider, url.path)
+                    threading.Thread(target=read_market_window, args=(window,), daemon=True).start()
+            except Exception:
+                logging.getLogger("desktop").exception("Ошибка обработки страницы OAuth")
+                finish({"error": "Не удалось обработать страницу маркета"})
+
+        try:
+            self.main_window.events.response_received += response_received
+            self.main_window.events.loaded += loaded
+        except Exception:
+            logging.getLogger("desktop").exception("Не удалось начать OAuth")
+            self._oauth_lock.release()
+            return {"error": "Не удалось начать вход"}
+
+        device_id = urllib.parse.quote(app.store.device_id())
+        return {"url": f"https://warframe.market/auth/{provider}?device_id={device_id}"}
+
+
+def _record_browser_response(window, response) -> None:
+    try:
+        url = urllib.parse.urlsplit(response.url)
+        if url.scheme not in ("http", "https") or url.hostname in ("127.0.0.1", "localhost"):
+            return
+        current = urllib.parse.urlsplit(window.get_current_url() or "")
+        if current.hostname in ("127.0.0.1", "localhost"):
+            page = current.path.strip("/") or "home"
+            bucket = traffic.bucket_name(page)
+        else:
+            bucket = "Внешние страницы"
+        headers = {str(name).lower(): value for name, value in (response.headers or {}).items()}
+        raw_length = headers.get("content-length")
+        try:
+            length = max(0, int(raw_length))
+            known_length = True
+        except (TypeError, ValueError):
+            length = 0
+            known_length = False
+        content_type = str(headers.get("content-type") or "").lower()
+        image = content_type.startswith("image/") or url.path.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".ico"))
+        traffic.record_webview(bucket, length, known_length, image)
+    except Exception:
+        logging.getLogger("desktop").debug("Не удалось учесть ответ WebView", exc_info=True)
+
+
+def _error(message: str) -> None:
+    logging.getLogger("desktop").error(message)
+    if os.name == "nt":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, message, "Ninja Market", 0x10)
+
+
+def main() -> None:
+    log = logging.getLogger()
+    handler = logging.FileHandler(data_root() / "desktop.log", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    log.addHandler(handler)
+    logging.getLogger("desktop").info("Режим OAuth: одно окно, без JS API")
+
+    if "--server-only" in sys.argv:
+        app.main(open_browser=False)
+        return
+
+    server = app.start_server(open_browser=False)
+    if server is None:
+        _error(f"Не удалось запустить локальный сервер. Возможно, порт {app.PORT} уже занят.")
+        return
+    threading.Thread(target=server.serve_forever, name="desktop-server", daemon=True).start()
+    api = DesktopApi()
+    window = webview.create_window(
+        "Ninja Market",
+        f"http://{app.HOST}:{app.PORT}/desktop/resume",
+        width=1280,
+        height=850,
+        min_size=(900, 650),
+    )
+    api.main_window = window
+    app.oauth_controller = api
+    window.events.response_received += lambda response: _record_browser_response(window, response)
+    try:
+        webview.start(
+            icon=str(resource_root() / "assets" / "ninja-market.ico"),
+            private_mode=False,
+            storage_path=str(data_root() / "webview"),
+        )
+    except Exception:
+        logging.getLogger("desktop").exception("Не удалось открыть окно")
+        _error("Не удалось открыть окно. Подробности записаны в desktop.log.")
+    finally:
+        app.oauth_controller = None
+        app.shutdown()
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from collections import deque
 
+import traffic
+
 V2 = "https://api.warframe.market/v2"
 V1 = "https://api.warframe.market/v1"
 
@@ -368,7 +370,9 @@ class MarketClient:
             try:
                 with urllib.request.urlopen(request, timeout=45) as response:
                     header = response.headers.get("Authorization") or ""
-                    payload = json.load(response)
+                    raw = response.read()
+                    traffic.record_http(current_lane(), len(body), len(raw))
+                    payload = json.loads(raw) if raw else {}
             except urllib.error.HTTPError as exc:
                 if exc.code in (400, 401, 403):
                     raise MarketError("Неверная почта или пароль") from exc
@@ -573,6 +577,7 @@ class MarketClient:
                         CONTRACT_SEARCH_BUDGET.note_attempt()
                     with urllib.request.urlopen(request, timeout=self._timeout) as response:
                         raw = response.read()
+                        traffic.record_http(current_lane(), len(data or b""), len(raw))
                         return json.loads(raw) if raw else {}
                 except urllib.error.HTTPError as exc:
                     last = exc
@@ -587,6 +592,10 @@ class MarketClient:
                     message = _http_error(exc, method, url, body)
                     if exc.code == 429:
                         raise MarketRateLimitError(message) from exc
+                    if exc.code == 401 and "app.auth.user.notVerified" in message:
+                        raise MarketError(
+                            "Аккаунт Warframe Market не подтверждён. Завершите регистрацию на сайте маркета"
+                        ) from exc
                     if exc.code == 401:
                         if token and _auth_error_handler:
                             try:
@@ -612,6 +621,7 @@ class _Ws:
         self.buf = bytearray(pending)
 
     def sendall(self, data: bytes) -> None:
+        traffic.record_http("trade", len(data), 0)
         self.sock.sendall(data)
 
     def close(self) -> None:
@@ -627,6 +637,7 @@ class _Ws:
                 raise
             if not piece:
                 return None
+            traffic.record_http("trade", 0, len(piece))
             self.buf += piece
         data = bytes(self.buf[:size])
         del self.buf[:size]

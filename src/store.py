@@ -90,6 +90,13 @@ class Store:
                 order_id TEXT PRIMARY KEY,
                 reason TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS trade_pins (
+                order_id TEXT PRIMARY KEY,
+                body TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS trade_price_unknown (
+                order_id TEXT PRIMARY KEY
+            );
             CREATE TABLE IF NOT EXISTS live_orders (
                 slug TEXT PRIMARY KEY,
                 price INTEGER,
@@ -398,6 +405,7 @@ class Store:
             stale = [row["order_id"] for row in rows if row["order_id"] not in known]
             for order_id in stale:
                 self._con.execute("DELETE FROM trade_held WHERE order_id = ?", (order_id,))
+                self._con.execute("DELETE FROM trade_price_unknown WHERE order_id = ?", (order_id,))
             if stale:
                 self._con.commit()
 
@@ -416,6 +424,48 @@ class Store:
                     "ON CONFLICT(order_id) DO UPDATE SET strategy = excluded.strategy",
                     (order_id, strategy),
                 )
+            self._con.commit()
+
+    def trade_pins(self) -> dict[str, dict]:
+        with self._lock:
+            rows = self._con.execute("SELECT order_id, body FROM trade_pins")
+            pins = {}
+            for row in rows:
+                try:
+                    body = json.loads(row["body"])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(body, dict):
+                    pins[row["order_id"]] = body
+            return pins
+
+    def save_trade_pin(self, order_id: str, body: dict) -> None:
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO trade_pins (order_id, body) VALUES (?, ?) "
+                "ON CONFLICT(order_id) DO UPDATE SET body = excluded.body",
+                (order_id, json.dumps(body, ensure_ascii=False)),
+            )
+            self._con.commit()
+
+    def delete_trade_pin(self, order_id: str) -> None:
+        with self._lock:
+            self._con.execute("DELETE FROM trade_pins WHERE order_id = ?", (order_id,))
+            self._con.commit()
+
+    def unknown_price_orders(self) -> set[str]:
+        with self._lock:
+            rows = self._con.execute("SELECT order_id FROM trade_price_unknown")
+            return {row["order_id"] for row in rows}
+
+    def mark_price_unknown(self, order_id: str) -> None:
+        with self._lock:
+            self._con.execute("INSERT OR IGNORE INTO trade_price_unknown (order_id) VALUES (?)", (order_id,))
+            self._con.commit()
+
+    def resolve_price_unknown(self, order_id: str) -> None:
+        with self._lock:
+            self._con.execute("DELETE FROM trade_price_unknown WHERE order_id = ?", (order_id,))
             self._con.commit()
 
     def trade_groups(self) -> list[dict]:

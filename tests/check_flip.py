@@ -1,4 +1,5 @@
 """Проверки расчёта лотов и прибыли перекупа без сети."""
+import _bootstrap
 from flip import find_pairs
 
 

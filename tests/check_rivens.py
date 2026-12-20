@@ -1,4 +1,5 @@
 """Проверки гибридной оценки модов разлома без сети."""
+import _bootstrap
 import math
 import threading
 import time

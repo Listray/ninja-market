@@ -1,0 +1,200 @@
+"""Закреплённые ордера, повторное выставление и синхронизация связанных пар без сети."""
+import _bootstrap
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+root = Path(tempfile.mkdtemp())
+os.environ["NINJA_MARKET_DATA"] = str(root)
+
+from inbox import Inbox
+from market import MarketError
+from orders import OrderScanner
+from session import Sessions
+from store import Store
+from trading import MAX_ORDER_PRICE, TradeBook, advise
+
+
+class FakeMarket:
+    def __init__(self, orders):
+        self.mine = [dict(order) for order in orders]
+        self.created = []
+        self.updated = []
+        self.deleted = []
+        self.next_id = 1
+        self.fail_create_at = 0
+
+    def me(self, token):
+        return {"id": "user", "status": "offline"}
+
+    def current_status(self, token):
+        return "offline"
+
+    def my_orders(self, token):
+        return [dict(order) for order in self.mine]
+
+    def items(self):
+        return []
+
+    def close_order(self, token, order_id, quantity):
+        order = next(order for order in self.mine if order["id"] == order_id)
+        if order["quantity"] <= quantity:
+            self.mine.remove(order)
+        else:
+            order["quantity"] -= quantity
+
+    def delete_order(self, token, order_id):
+        self.deleted.append(order_id)
+        self.mine = [order for order in self.mine if order["id"] != order_id]
+
+    def update_order(self, token, order_id, body):
+        self.updated.append((order_id, dict(body)))
+        order = next(order for order in self.mine if order["id"] == order_id)
+        order.update(body)
+
+    def create_order(self, token, body):
+        if self.fail_create_at and len(self.created) + 1 == self.fail_create_at:
+            raise MarketError("Ошибка создания")
+        self.created.append(dict(body))
+        order_id = f"new-{self.next_id}"
+        self.next_id += 1
+        self.mine.append({**body, "id": order_id})
+        return {"data": {"id": order_id}}
+
+
+def order(order_id, rank=0, quantity=1, price=10):
+    return {
+        "id": order_id,
+        "itemId": "mod",
+        "type": "sell",
+        "rank": rank,
+        "quantity": quantity,
+        "platinum": price,
+        "visible": True,
+    }
+
+
+def make_book(orders, name):
+    store = Store(root / f"{name}.db")
+    client = FakeMarket(orders)
+    scanner = OrderScanner(client, store)
+    book = TradeBook(client, store, Inbox(), scanner, Sessions(store))
+    book._token = "token"
+    book._mine = [dict(order) for order in orders]
+    book._names = {
+        "mod": {
+            "slug": "pistol_gambit",
+            "name": "Усилитель пистолета",
+            "nameEn": "Pistol Gambit",
+            "mod": True,
+            "maxRank": 5,
+        }
+    }
+    return book, client, store
+
+
+solo = order("solo")
+solo["perTrade"] = 1
+book, client, store = make_book([solo], "solo")
+book.set_pinned("solo", True)
+result = book.sell("solo")
+row = result["rows"][0]
+assert not client.mine and row["completed"] and row["pinned"] and row["quantity"] == 0, row
+result = book.repeat_order("solo", 12, 2, "manual")
+row = result["rows"][0]
+assert not row["completed"] and row["pinned"] and row["price"] == 12 and row["quantity"] == 2, row
+assert client.created[-1]["platinum"] == 12 and client.created[-1]["quantity"] == 2
+assert "perTrade" not in client.created[-1], client.created[-1]
+assert "solo" not in store.trade_pins()
+print("1. Одиночный закреп сохраняется после продажи и возвращается новым ID — ок")
+
+book, client, store = make_book([order("auto")], "auto")
+store.save_trade_strategy("auto", "fast")
+book.set_pinned("auto", True)
+book.sell("auto")
+result = book.repeat_order("auto", None, 1, "fast")
+assert client.created[-1]["platinum"] == 10 and client.created[-1]["visible"] is False
+assert store.trade_strategies()["new-1"] == "fast"
+assert store.hold_reason("new-1") == "price"
+assert "new-1" not in store.unknown_price_orders()
+print("2. Повтор с автостратегией использует скрытие и очередь расчёта — ок")
+
+book, client, store = make_book([order("low"), order("high", rank=5, price=20)], "linked")
+store.save_trade_link("low", "high")
+book.set_pinned("low", True)
+result = book.sell("low")
+completed = {row["id"]: row for row in result["rows"] if row["completed"]}
+assert set(completed) == {"low", "high"}, completed
+assert completed["low"]["linkId"] == "high" and completed["high"]["linkId"] == "low"
+result = book.repeat_order("high", 20, 1, "manual")
+assert len(client.created) == 2, result
+assert client.created[0]["rank"] == 0 and client.created[1]["rank"] == 5
+assert store.trade_links() == [("new-1", "new-2")], store.trade_links()
+assert not result["rows"][0]["completed"] and not result["rows"][1]["completed"]
+assert {row["id"] for row in result["rows"]} == {"new-1", "new-2"}
+print("3. Связка завершается и возвращается целиком, включая порядок рангов — ок")
+
+book, client, store = make_book([order("edit-low", quantity=3), order("edit-high", rank=5, quantity=3, price=20)], "edit")
+store.save_trade_link("edit-low", "edit-high")
+result = book.edit_order("edit-low", 11, 5, 0, "manual", False)
+assert not result.get("error"), result.get("error")
+updated = dict(client.updated)
+assert updated["edit-low"]["quantity"] == 5 and updated["edit-high"]["quantity"] == 5
+assert updated["edit-low"]["platinum"] == 11 and updated["edit-high"]["platinum"] == 20
+assert updated["edit-high"]["rank"] == 5
+print("4. Редактирование синхронизирует только количество близнеца — ок")
+
+book, client, store = make_book([order("duplicate"), order("active", price=15)], "duplicate")
+book.set_pinned("duplicate", True)
+book.sell("duplicate")
+created_count = len(client.created)
+result = book.repeat_order("duplicate", 10, 1, "manual")
+assert result.get("error") and len(client.created) == created_count, result.get("error")
+print("5. Активный дубликат блокирует повторное выставление — ок")
+
+book, client, store = make_book([order("rollback-low"), order("rollback-high", rank=5)], "rollback")
+store.save_trade_link("rollback-low", "rollback-high")
+book.set_pinned("rollback-low", True)
+book.sell("rollback-low")
+client.fail_create_at = 2
+result = book.repeat_order("rollback-low", 10, 1, "manual")
+assert result.get("error")
+assert client.deleted[-1] == "new-1" and "new-2" not in client.deleted, client.deleted
+assert not client.mine
+assert {key for key, body in store.trade_pins().items() if body["completed"]} == {"rollback-low", "rollback-high"}
+print("6. Ошибка второй половины откатывает первую и сохраняет закрепы — ок")
+
+book, client, store = make_book([order("unpin-low"), order("unpin-high", rank=5)], "unpin")
+store.save_trade_link("unpin-low", "unpin-high")
+book.set_pinned("unpin-low", True)
+book.sell("unpin-low")
+book.set_pinned("unpin-low", False)
+assert store.trade_pins() == {}, store.trade_pins()
+print("7. Снятие pin удаляет обе завершённые части связки — ок")
+
+book, client, store = make_book([], "max-price")
+item = {
+    "id": "mod",
+    "slug": "pistol_gambit",
+    "tags": ["mod"],
+    "maxRank": 5,
+    "i18n": {"ru": {"name": "Усилитель пистолета"}},
+}
+with patch("trading.catalog.items", return_value=[item]):
+    result = book.create_order({"itemId": "mod", "quantity": 1, "rank": 0, "strategy": "fast"})
+assert result.get("createdId") == "new-1", result
+assert client.created[-1]["platinum"] == MAX_ORDER_PRICE
+assert client.created[-1]["visible"] is False
+assert result["rows"][0]["price"] is None and result["rows"][0]["pricePending"] is True
+book._show("token", dict(client.mine[0]), 25)
+result = book.snapshot()
+assert result["rows"][0]["price"] == 25 and result["rows"][0]["pricePending"] is False
+assert "new-1" not in store.unknown_price_orders()
+print("8. Новый автоматический ордер хранит pricePending и снимает его после цены — ок")
+
+known = advise(10, [10, 20, 30], None, None, 20, 1, "fast")
+unknown = advise(10, [10, 20, 30], None, None, 20, 1, "fast", price_pending=True)
+assert known["hold"] is True and known["target"] is None
+assert unknown["hold"] is False and unknown["target"] == 30
+print("9. Маркер, а не значение заглушки, запрещает ложное «в топ-3» — ок")

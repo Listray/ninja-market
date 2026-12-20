@@ -1,4 +1,5 @@
 """Симуляция HostScheduler без сети: приоритет интерактива, веса фона, потолок in-flight."""
+import _bootstrap
 import io
 import threading
 import time

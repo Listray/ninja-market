@@ -7,7 +7,7 @@ from pathlib import Path
 
 def resource_root() -> Path:
     bundled = getattr(sys, "_MEIPASS", None)
-    return Path(bundled) if bundled else Path(__file__).resolve().parent
+    return Path(bundled) if bundled else Path(__file__).resolve().parent.parent
 
 
 def data_root() -> Path:
@@ -18,6 +18,6 @@ def data_root() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         root = base / "Ninja Market"
     else:
-        root = Path(__file__).resolve().parent / "data"
+        root = resource_root() / "data"
     root.mkdir(parents=True, exist_ok=True)
     return root

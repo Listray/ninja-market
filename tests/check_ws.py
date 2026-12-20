@@ -1,4 +1,5 @@
 """Проверки постоянной WebSocket-сессии без сети."""
+import _bootstrap
 import queue
 import threading
 import time

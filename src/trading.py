@@ -16,6 +16,7 @@ from store import Store
 
 ONLINE = {"online", "ingame"}
 STRATEGIES = {"manual", "lightning", "fast", "balanced"}
+MAX_ORDER_PRICE = 9999
 PASS_SECONDS = 60
 STATS_SECONDS = 600
 
@@ -30,6 +31,7 @@ def advise(
     strategy: str,
     stable: float | None = None,
     recent_wa: float | None = None,
+    price_pending: bool = False,
 ) -> dict:
     prices = sorted(item for item in competitor_prices if item > 0)
     result = {
@@ -59,7 +61,7 @@ def advise(
             return result
         target = max(floor, cheapest - 1)
     elif strategy == "fast":
-        if sum(1 for item in prices if item < price) < 3:
+        if not price_pending and sum(1 for item in prices if item < price) < 3:
             result["hold"] = True
             result["status"] = "в топ-3"
             return result
@@ -668,6 +670,7 @@ class TradeBook:
             except MarketError as exc:
                 with self._lock:
                     self._error = str(exc)
+        self._sync_pins()
         self._wake.set()
         return self.snapshot()
 
@@ -705,6 +708,54 @@ class TradeBook:
         options.sort(key=lambda item: (item["nameEn"].casefold(), item["name"].casefold()))
         return {"items": options}
 
+    @staticmethod
+    def _order_body(
+        item_id: str,
+        platinum: int,
+        quantity: int,
+        strategy: str,
+        raw: dict | None = None,
+    ) -> dict:
+        body = {
+            "itemId": item_id,
+            "type": "sell",
+            "platinum": platinum,
+            "quantity": quantity,
+            "visible": strategy == "manual",
+        }
+        for key in ("rank", "subtype", "amberStars", "cyanStars"):
+            if raw and raw.get(key) is not None:
+                body[key] = raw[key]
+        return body
+
+    def _create_order_record(self, token: str, body: dict) -> str:
+        created = self._client.create_order(token, body)
+        data = created.get("data") if isinstance(created, dict) else None
+        if not isinstance(data, dict):
+            data = created if isinstance(created, dict) else {}
+        return str(data.get("id") or "")
+
+    def _register_order(
+        self,
+        order_id: str,
+        body: dict,
+        strategy: str,
+        group_id: str,
+        pinned: bool = False,
+        price_pending: bool = False,
+    ) -> None:
+        self._store.save_trade_strategy(order_id, strategy)
+        self._store.move_trade_order(order_id, group_id)
+        if price_pending:
+            self._store.mark_price_unknown(order_id)
+        if pinned:
+            self._store.save_trade_pin(order_id, self._pin_body({**body, "id": order_id}))
+        with self._lock:
+            if strategy != "manual":
+                self._store.hold_order(order_id, "price")
+                if order_id not in self._queue:
+                    self._queue.insert(0, order_id)
+
     def create_order(self, payload: dict) -> dict:
         with self._lock:
             token = self._token
@@ -722,7 +773,7 @@ class TradeBook:
         strategy = payload.get("strategy")
         if strategy not in STRATEGIES:
             return self._fail("Неизвестная стратегия")
-        price = 9999 if strategy != "manual" else _count(payload.get("price"), 1)
+        price = MAX_ORDER_PRICE if strategy != "manual" else _count(payload.get("price"), 1)
         quantity = _count(payload.get("quantity"), 1)
         per_trade_allowed = item.get("bulkTradable") is True
         per_trade = _count(payload.get("perTrade"), 1) if per_trade_allowed else None
@@ -730,13 +781,7 @@ class TradeBook:
             return self._fail("Цена и количество — целые числа от 1")
         if per_trade_allowed and (per_trade is None or per_trade > 6 or quantity % per_trade):
             return self._fail("За одну сделку — целое число от 1 до 6, на которое делится общее количество")
-        body = {
-            "itemId": item_id,
-            "type": "sell",
-            "platinum": price,
-            "quantity": quantity,
-            "visible": strategy == "manual",
-        }
+        body = self._order_body(item_id, price, quantity, strategy)
         if per_trade_allowed:
             body["perTrade"] = per_trade
         max_rank = item.get("maxRank")
@@ -764,11 +809,7 @@ class TradeBook:
         if not isinstance(group_id, str) or group_id not in groups | {""}:
             return self._fail("Выберите существующую группу")
         try:
-            created = self._client.create_order(token, body)
-            data = created.get("data") if isinstance(created, dict) else None
-            if not isinstance(data, dict):
-                data = created if isinstance(created, dict) else {}
-            new_id = str(data.get("id") or "")
+            new_id = self._create_order_record(token, body)
             self._reload(token)
             if not new_id:
                 known = {row["id"] for row in previous}
@@ -777,14 +818,9 @@ class TradeBook:
                 new_id = fresh[0] if fresh else ""
             if not new_id:
                 return self._fail("Маркет создал ордер, но его номер не пришёл")
-            self._store.save_trade_strategy(new_id, strategy)
-            self._store.move_trade_order(new_id, group_id)
-            if strategy != "manual":
-                self._store.hold_order(new_id, "price")
+            self._register_order(new_id, body, strategy, group_id, price_pending=strategy != "manual")
             with self._lock:
                 self._error = None
-                if strategy != "manual" and new_id not in self._queue:
-                    self._queue.insert(0, new_id)
         except MarketError as exc:
             self._reload_quiet(token)
             with self._lock:
@@ -813,7 +849,55 @@ class TradeBook:
         peer = self._peer_of(order_id)
         if peer:
             self._store.move_trade_order(peer, group_id)
+        self._sync_pins()
         return self.snapshot()
+
+    def _pin_body(self, order: dict, completed: bool = False, link_id: str | None = None) -> dict:
+        order_id = str(order["id"])
+        return {
+            "order": dict(order),
+            "strategy": self._store.trade_strategies().get(order_id, "manual"),
+            "groupId": self._store.trade_membership().get(order_id, ""),
+            "linkId": self._peer_of(order_id) if link_id is None else link_id,
+            "completed": completed,
+        }
+
+    def _apply_pinned(self, order_id: str, pinned: bool) -> None:
+        pair = self._link_pair(order_id)
+        order_ids = [order_id]
+        if pair:
+            order_ids.extend(item for item in pair if item != order_id)
+        else:
+            pin = self._store.trade_pins().get(order_id) or {}
+            peer_id = str(pin.get("linkId") or "")
+            if peer_id:
+                order_ids.append(peer_id)
+        for item_id in order_ids:
+            if not pinned:
+                self._store.delete_trade_pin(item_id)
+                continue
+            with self._lock:
+                order = dict(self._find(item_id) or {})
+            if order:
+                self._store.save_trade_pin(item_id, self._pin_body(order))
+
+    def set_pinned(self, order_id: str, pinned: bool) -> dict:
+        self._apply_pinned(order_id, pinned)
+        self._wake.set()
+        return self.snapshot()
+
+    def _sync_pins(self) -> None:
+        with self._lock:
+            mine = {order["id"]: dict(order) for order in self._mine}
+        for order_id, body in self._store.trade_pins().items():
+            if body.get("completed"):
+                continue
+            order = mine.get(order_id)
+            if order:
+                self._store.save_trade_pin(order_id, self._pin_body(order))
+            else:
+                body["completed"] = True
+                self._store.save_trade_pin(order_id, body)
 
     def sell(self, order_id: str) -> dict:
         with self._lock:
@@ -827,16 +911,20 @@ class TradeBook:
         if quantity < 1:
             return self._fail("В ордере нечего продавать")
         try:
-            self._client.close_order(token, order_id, 1)
+            pins = self._store.trade_pins()
             peer_id = self._peer_of(order_id)
-            peer_gone = False
-            if peer_id:
-                with self._lock:
-                    peer = dict(self._find(peer_id) or {})
-                peer_gone = self._reduce_stock(token, peer)
+            with self._lock:
+                peer = dict(self._find(peer_id) or {}) if peer_id else {}
+            self._client.close_order(token, order_id, 1)
+            peer_gone = self._reduce_stock(token, peer) if peer_id else False
+            if quantity <= 1 and order_id in pins:
+                self._store.save_trade_pin(order_id, self._pin_body(order, completed=True, link_id=peer_id))
+            if peer_gone and peer_id in pins:
+                self._store.save_trade_pin(peer_id, self._pin_body(peer, completed=True, link_id=order_id))
             if quantity <= 1 or peer_gone:
                 self._store.delete_trade_link(order_id)
             self._reload(token)
+            self._sync_pins()
             with self._lock:
                 self._error = None
         except MarketError as exc:
@@ -959,6 +1047,7 @@ class TradeBook:
         quantity: object,
         rank: object,
         strategy: object = None,
+        pinned: object = None,
     ) -> dict:
         with self._lock:
             token = self._token
@@ -1017,14 +1106,38 @@ class TradeBook:
         if sockets is not None:
             body["amberStars"] = sockets[0]
             body["cyanStars"] = sockets[1]
+        peer_id = self._peer_of(order_id)
+        with self._lock:
+            peer = dict(self._find(peer_id) or {}) if peer_id else {}
+        peer_body = None
+        if peer:
+            peer_body = {
+                "platinum": _whole(peer.get("platinum")) or 1,
+                "quantity": amount,
+                "visible": peer.get("visible") is not False,
+            }
+            if isinstance(peer.get("rank"), int):
+                peer_body["rank"] = peer["rank"]
+            if peer.get("subtype"):
+                peer_body["subtype"] = peer["subtype"]
+            peer_sockets = _sockets(peer)
+            if peer_sockets is not None:
+                peer_body["amberStars"] = peer_sockets[0]
+                peer_body["cyanStars"] = peer_sockets[1]
         try:
             self._client.update_order(token, order_id, body)
+            if peer_body is not None:
+                self._client.update_order(token, peer_id, peer_body)
             self._store.save_trade_strategy(order_id, chosen)
             if chosen == "manual":
+                self._store.resolve_price_unknown(order_id)
                 self._store.release_order(order_id)
             elif conceal:
                 self._store.hold_order(order_id, "price")
             self._reload(token)
+            if pinned is not None:
+                self._apply_pinned(order_id, bool(pinned))
+            self._sync_pins()
             with self._lock:
                 if order_id in self._queue:
                     self._queue.remove(order_id)
@@ -1037,6 +1150,96 @@ class TradeBook:
             with self._lock:
                 self._error = str(exc)
         return self.snapshot()
+
+    def repeat_order(self, order_id: str, price: object, quantity: object, strategy: object) -> dict:
+        with self._lock:
+            token = self._token
+        if not token:
+            return self._fail("Нужен вход")
+        pin = self._store.trade_pins().get(order_id)
+        if not pin or not pin.get("completed"):
+            return self._fail("Завершённый закреп не найден")
+        chosen = str(strategy)
+        if chosen not in STRATEGIES:
+            return self._fail("Неизвестная стратегия")
+        amount = _count(quantity, 1)
+        platinum = _count(price, 1) if chosen == "manual" else None
+        if amount is None or (chosen == "manual" and platinum is None):
+            return self._fail("Цена и количество — целые числа от 1")
+
+        entries = [(order_id, pin)]
+        peer_id = str(pin.get("linkId") or "")
+        peer = self._store.trade_pins().get(peer_id) if peer_id else None
+        if peer and peer.get("completed"):
+            entries.append((peer_id, peer))
+        entries.sort(key=lambda item: (item[1].get("order") or {}).get("rank") or 0)
+        with self._lock:
+            active = [dict(order) for order in self._mine]
+        for _pin_id, body in entries:
+            raw = body.get("order") or {}
+            for order in active:
+                if (
+                    order.get("itemId") == raw.get("itemId")
+                    and order.get("type") == raw.get("type")
+                    and order.get("rank") == raw.get("rank")
+                    and order.get("subtype") == raw.get("subtype")
+                    and _sockets(order) == _sockets(raw)
+                ):
+                    return self._fail("Такой ордер уже есть в активных. Сначала измените или удалите его")
+
+        bodies = []
+        for _pin_id, body in entries:
+            raw = body.get("order") or {}
+            saved_price = _whole(raw.get("platinum")) or MAX_ORDER_PRICE
+            order_body = self._order_body(
+                str(raw.get("itemId") or ""),
+                platinum if chosen == "manual" else saved_price,
+                amount,
+                chosen,
+                raw,
+            )
+            item = self._catalog_item(str(raw.get("itemId") or "")) or {}
+            per_trade = raw.get("perTrade")
+            if item.get("bulkTradable") is True:
+                if not isinstance(per_trade, int) or per_trade < 1:
+                    per_trade = 1
+                order_body["perTrade"] = per_trade if amount % per_trade == 0 else 1
+            bodies.append(order_body)
+
+        created_ids = []
+        try:
+            for order_body in bodies:
+                new_id = self._create_order_record(token, order_body)
+                if not new_id:
+                    raise MarketError("Маркет не вернул номер нового ордера")
+                created_ids.append(new_id)
+        except MarketError as exc:
+            for new_id in created_ids:
+                try:
+                    self._client.delete_order(token, new_id)
+                except MarketError:
+                    pass
+            return self._fail(f"Не удалось повторить ордер: {exc}")
+
+        if len(entries) == 2:
+            self._store.save_trade_link(created_ids[0], created_ids[1])
+        for (old_id, body), new_id, order_body in reversed(list(zip(entries, created_ids, bodies))):
+            self._register_order(
+                new_id,
+                order_body,
+                chosen,
+                str(body.get("groupId") or ""),
+                pinned=True,
+            )
+            self._store.delete_trade_pin(old_id)
+        self._reload_quiet(token)
+        self._sync_pins()
+        with self._lock:
+            self._error = None
+        self._wake.set()
+        snap = self.snapshot()
+        snap["createdIds"] = created_ids
+        return snap
 
     def remove_order(self, order_id: str) -> dict:
         with self._lock:
@@ -1053,6 +1256,8 @@ class TradeBook:
                 if "404" not in str(exc):
                     raise
             self._store.delete_trade_link(order_id)
+            self._store.delete_trade_pin(order_id)
+            self._store.resolve_price_unknown(order_id)
             self._store.release_order(order_id)
             self._reload(token)
             with self._lock:
@@ -1079,6 +1284,8 @@ class TradeBook:
                 if "404" not in str(exc):
                     raise
             self._store.delete_trade_link(high)
+            self._store.delete_trade_pin(high)
+            self._store.resolve_price_unknown(high)
             self._store.release_order(high)
             self._reload(token)
             with self._lock:
@@ -1131,6 +1338,7 @@ class TradeBook:
                     self._queue.remove(order_id)
                 if strategy != "manual":
                     self._queue.insert(0, order_id)
+        self._sync_pins()
         self._wake.set()
         return self.snapshot()
 
@@ -1172,10 +1380,15 @@ class TradeBook:
         strategies = self._store.trade_strategies()
         groups = self._store.trade_groups()
         membership = self._store.trade_membership()
+        pins = self._store.trade_pins()
+        price_unknown = self._store.unknown_price_orders()
         peers: dict[str, str] = {}
         for low, high in self._store.trade_links():
             peers[low] = high
             peers[high] = low
+        for order_id, body in pins.items():
+            if body.get("completed") and body.get("linkId"):
+                peers[order_id] = body["linkId"]
         valid = {group["id"] for group in groups}
         held = self._store.held_orders()
         with self._lock:
@@ -1204,7 +1417,8 @@ class TradeBook:
                         "linkId": peers.get(order["id"], ""),
                         "type": order.get("type") or "sell",
                         "visible": order.get("visible") is not False,
-                        "price": order.get("platinum"),
+                        "price": None if order["id"] in price_unknown else order.get("platinum"),
+                        "pricePending": order["id"] in price_unknown,
                         "quantity": order.get("quantity"),
                         "variant": _variant(order),
                         "strategy": strategies.get(order["id"], "manual"),
@@ -1214,6 +1428,43 @@ class TradeBook:
                         "status": status,
                         "volume": result.get("volume") or "",
                         "frozen": bool(result.get("frozen")),
+                        "pinned": order["id"] in pins and not pins[order["id"]].get("completed"),
+                        "completed": False,
+                    }
+                )
+            for order_id, body in pins.items():
+                if not body.get("completed"):
+                    continue
+                order = body.get("order") or {}
+                card = self._names.get(order.get("itemId"), {})
+                group_id = body.get("groupId") or ""
+                rows.append(
+                    {
+                        "id": order_id,
+                        "slug": card.get("slug") or "",
+                        "name": card.get("name") or "Загрузка",
+                        "nameEn": card.get("nameEn") or "",
+                        "thumb": card.get("thumb") or "",
+                        "icon": card.get("icon") or "",
+                        "mod": bool(card.get("mod")),
+                        "maxRank": card.get("maxRank"),
+                        "rank": order.get("rank") if isinstance(order.get("rank"), int) else None,
+                        "linkId": body.get("linkId") or "",
+                        "type": order.get("type") or "sell",
+                        "visible": False,
+                        "price": order.get("platinum"),
+                        "pricePending": False,
+                        "quantity": 0,
+                        "variant": _variant(order),
+                        "strategy": body.get("strategy") or "manual",
+                        "groupId": group_id if group_id in valid else "",
+                        "held": "",
+                        "target": None,
+                        "status": "закреплено",
+                        "volume": "",
+                        "frozen": False,
+                        "pinned": True,
+                        "completed": True,
                     }
                 )
             # Бар переоценки показываем только для живой процедуры этого сеанса
@@ -1421,6 +1672,10 @@ class TradeBook:
         mine = self._client.my_orders(token)
         strategies = self._store.trade_strategies()
         item_ids = {str(order["itemId"]) for order in mine if order.get("itemId")}
+        for body in self._store.trade_pins().values():
+            order = body.get("order") or {}
+            if body.get("completed") and order.get("itemId"):
+                item_ids.add(str(order["itemId"]))
         with self._lock:
             self._warm_total = len(item_ids) + base
             self._warm_done = base
@@ -1452,6 +1707,7 @@ class TradeBook:
             finally:
                 with self._lock:
                     self._warm_done += 1
+        self._sync_pins()
         self._sync_link_suggestions()
         if first_error:
             raise MarketError(first_error)
@@ -1466,7 +1722,8 @@ class TradeBook:
         daily_wa, long_wa, day_volume, stable, recent_wa = self._cached_stats(slug, subtype, rank)
         strategy = self._store.trade_strategies().get(order["id"], "manual")
         current = _whole(order.get("platinum")) or 0
-        result = advise(current, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa)
+        price_pending = order["id"] in self._store.unknown_price_orders()
+        result = advise(current, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa, price_pending)
         target = result["target"]
         print(
             f"Портфель: {name}: {current} п., цель {target}, "
@@ -1486,7 +1743,7 @@ class TradeBook:
                 changed = target != current
                 self._show(token, order, target if changed else None)
                 if changed:
-                    result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa)
+                    result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa, price_pending)
                     result["status"] = f"открыли за {target}"
                     self._notify_push("Портфель", f"{name}: {current} → {target} п.", "/trade")
                     print(f"Портфель: {name} {current} → {target}", flush=True)
@@ -1513,9 +1770,10 @@ class TradeBook:
             and order.get("visible") is not False
         ):
             self._client.update_price(token, order["id"], target)
+            self._store.resolve_price_unknown(order["id"])
             order["platinum"] = target
             self._remember(order)
-            result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa)
+            result = advise(target, prices, daily_wa, long_wa, day_volume, floor, strategy, stable, recent_wa, price_pending)
             result["status"] = f"обновили до {target}"
             self._notify_push("Портфель", f"{name}: {current} → {target} п.", "/trade")
             print(f"Портфель: {name} {current} → {target}", flush=True)
@@ -1577,6 +1835,7 @@ class TradeBook:
             order["platinum"] = platinum
         self._client.update_order(token, order["id"], body)
         order["visible"] = True
+        self._store.resolve_price_unknown(order["id"])
         self._store.release_order(order["id"])
         self._remember(order)
 
@@ -1732,8 +1991,14 @@ class TradeBook:
             self._mine = mine
             self._queue = [item for item in self._queue if item in known]
             self._results = {key: value for key, value in self._results.items() if key in known}
-        for item_id in {order.get("itemId") for order in mine if order.get("itemId")}:
+        item_ids = {order.get("itemId") for order in mine if order.get("itemId")}
+        for body in self._store.trade_pins().values():
+            order = body.get("order") or {}
+            if body.get("completed") and order.get("itemId"):
+                item_ids.add(str(order["itemId"]))
+        for item_id in item_ids:
             self._card(str(item_id))
+        self._sync_pins()
         self._sync_link_suggestions()
 
     def _reload_quiet(self, token: str) -> None:

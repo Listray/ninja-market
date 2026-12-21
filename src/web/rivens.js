@@ -536,7 +536,7 @@ deleteEl.addEventListener("click", async () => {
       return;
     }
     card.remove();
-    rivenCards.delete(row.id);
+    rivenCards.delete(id);
     const left = boardEl.children.length;
     statusEl.textContent = left ? `${countFormat.format(left)} на аукционе` : "";
     emptyEl.hidden = left > 0;

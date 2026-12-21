@@ -198,3 +198,46 @@ unknown = advise(10, [10, 20, 30], None, None, 20, 1, "fast", price_pending=True
 assert known["hold"] is True and known["target"] is None
 assert unknown["hold"] is False and unknown["target"] == 30
 print("9. Маркер, а не значение заглушки, запрещает ложное «в топ-3» — ок")
+
+book, client, store = make_book([], "create-linked")
+item = {
+    "id": "mod",
+    "slug": "pistol_gambit",
+    "tags": ["mod"],
+    "maxRank": 5,
+    "i18n": {"ru": {"name": "Усилитель пистолета"}},
+}
+with patch("trading.catalog.items", return_value=[item]):
+    result = book.create_order({
+        "itemId": "mod",
+        "quantity": 2,
+        "rank": 0,
+        "strategy": "fast",
+        "pinned": True,
+        "linked": True,
+    })
+assert not result.get("error"), result.get("error")
+assert result.get("createdId") == "new-1", result
+assert [body["rank"] for body in client.created] == [0, 5], client.created
+assert set(store.trade_pins()) == {"new-1", "new-2"}, store.trade_pins()
+assert store.trade_links() == [("new-1", "new-2")], store.trade_links()
+assert store.unknown_price_orders() == {"new-1", "new-2"}, store.unknown_price_orders()
+assert all(row["pricePending"] for row in result["rows"]), result["rows"]
+print("10. Создание с pin и link создаёт пару и наследует закреп и ожидание цены — ок")
+
+book, client, store = make_book([], "create-link-error")
+client.fail_create_at = 2
+with patch("trading.catalog.items", return_value=[item]):
+    result = book.create_order({
+        "itemId": "mod",
+        "quantity": 1,
+        "rank": 0,
+        "strategy": "manual",
+        "price": 10,
+        "linked": True,
+    })
+assert result.get("error") == "Ошибка создания", result
+assert result.get("createdId") == "new-1", result
+assert len(client.created) == 1 and len(client.mine) == 1, client.created
+assert not store.trade_links(), store.trade_links()
+print("11. Ошибка связанного ордера сохраняет созданный основной и возвращает его ID — ок")

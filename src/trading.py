@@ -701,6 +701,7 @@ class TradeBook:
                 "name": name,
                 "nameEn": name_en,
                 "maxRank": max_rank if isinstance(max_rank, int) else None,
+                "mod": "mod" in tags,
                 "subtypes": [value for value in subtypes if isinstance(value, str)] if isinstance(subtypes, list) else [],
                 "sculpture": "ayatan_sculpture" in tags,
                 "perTradeAllowed": item.get("bulkTradable") is True,
@@ -819,8 +820,16 @@ class TradeBook:
             if not new_id:
                 return self._fail("Маркет создал ордер, но его номер не пришёл")
             self._register_order(new_id, body, strategy, group_id, price_pending=strategy != "manual")
+            if payload.get("pinned"):
+                self._apply_pinned(new_id, True)
+            if payload.get("linked"):
+                linked = self.link_max(new_id)
+                if linked.get("error"):
+                    with self._lock:
+                        self._error = linked["error"]
             with self._lock:
-                self._error = None
+                if not payload.get("linked") or not self._error:
+                    self._error = None
         except MarketError as exc:
             self._reload_quiet(token)
             with self._lock:
@@ -1030,6 +1039,10 @@ class TradeBook:
             if strategy != "manual":
                 self._store.save_trade_strategy(new_id, strategy)
                 self._store.hold_order(new_id, "price")
+            if order_id in self._store.trade_pins():
+                self._apply_pinned(order_id, True)
+            if order_id in self._store.unknown_price_orders():
+                self._store.mark_price_unknown(new_id)
             with self._lock:
                 self._error = None
                 if strategy != "manual" and new_id not in self._queue:

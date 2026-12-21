@@ -85,6 +85,10 @@
         <label>Стратегия<select id="new-strategy"></select></label>
         <label>Группа<select id="new-group-id"><option value="">Вне групп</option></select></label>
       </div>
+      <div class="create-options">
+        <label class="check-line"><input id="new-pin" type="checkbox"> Сохранять в портфеле после продажи</label>
+        <label id="new-link-label" class="check-line" hidden><input id="new-link" type="checkbox"> Связать ранги 0 и максимальный</label>
+      </div>
       <p id="new-auto-hint" class="hint" hidden>Ордер будет скрыт до автоматического расчёта цены.</p>
       <p id="new-order-error" class="error" hidden></p>
       <div class="modal-actions">
@@ -101,13 +105,14 @@
       <label id="edit-price-label">Цена за единицу<input id="edit-price" inputmode="numeric" autocomplete="off"></label>
       <label>Количество<input id="edit-quantity" inputmode="numeric" autocomplete="off"></label>
       <label id="edit-pin-label" class="check-line"><input id="edit-pin" type="checkbox"> Сохранять в портфеле после продажи</label>
+      <label id="edit-link-label" class="check-line"><input id="edit-link" type="checkbox"> Связать ранги 0 и максимальный</label>
       <label id="edit-rank-label">Ранг<input id="edit-rank" inputmode="numeric" autocomplete="off"></label>
       <p id="edit-rank-hint" class="hint"></p>
       <p id="edit-error" class="error" hidden></p>
       <div class="modal-actions">
         <button type="button" id="edit-delete" class="chip is-danger">Удалить ордер</button>
         <button type="button" id="edit-cancel" class="chip">Отмена</button>
-        <button type="submit" id="edit-submit" class="refresh">Обновить</button>
+        <button type="submit" id="edit-submit" class="refresh">Применить изменения</button>
       </div>
     </form>
   </div>

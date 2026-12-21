@@ -1490,6 +1490,7 @@ th.actions, td.actions { text-align: left; width: 1%; padding-left: 4px; padding
 }
 
 .icon-btn svg { width: 15px; height: 15px; }
+.icon-btn .tradable-icon { width: 16px; height: 16px; filter: brightness(0) invert(1); }
 .icon-btn:hover { border-color: var(--accent); }
 .icon-btn.is-linked { color: #e06a6a; border-color: #8a3d3d; }
 .icon-btn.is-linked:hover { border-color: #e06a6a; }
@@ -1747,6 +1748,10 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .trade-create-dialog [hidden] { display: none; }
 .trade-create-dialog .create-numbers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .trade-create-dialog .hint { margin: -4px 0 14px; }
+.create-options { display: grid; gap: 8px; margin: 4px 0 14px; }
+.create-options .check-line { display: flex; align-items: center; gap: 8px; }
+.create-options .check-line[hidden] { display: none; }
+.create-options input { margin: 0; }
 .trade-create-dialog .modal-actions { margin-top: auto; padding-top: 12px; flex: 0 0 auto; }
 #new-price:disabled {
   background: var(--bg);

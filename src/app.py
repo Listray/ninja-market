@@ -70,6 +70,7 @@ FILES = {
     "/marks/vosfor.png": ("assets/marks/vosfor.png", "image/png"),
     "/marks/riven.svg": ("assets/marks/riven.svg", "image/svg+xml"),
     "/marks/platinum.png": ("assets/marks/platinum.png", "image/png"),
+    "/marks/tradable.png": ("assets/marks/tradable.png", "image/png"),
     "/polarity/madurai.svg": ("assets/polarity/madurai.svg", "image/svg+xml"),
     "/polarity/naramon.svg": ("assets/polarity/naramon.svg", "image/svg+xml"),
     "/polarity/vazarin.svg": ("assets/polarity/vazarin.svg", "image/svg+xml"),

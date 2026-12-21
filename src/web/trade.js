@@ -23,6 +23,8 @@ const editPrice = document.querySelector("#edit-price");
 const editQuantity = document.querySelector("#edit-quantity");
 const editPinLabel = document.querySelector("#edit-pin-label");
 const editPin = document.querySelector("#edit-pin");
+const editLinkLabel = document.querySelector("#edit-link-label");
+const editLink = document.querySelector("#edit-link");
 const editSubmit = document.querySelector("#edit-submit");
 const editRankLabel = document.querySelector("#edit-rank-label");
 const editRank = document.querySelector("#edit-rank");
@@ -52,6 +54,9 @@ const newAmberEl = document.querySelector("#new-amber");
 const newStrategyEl = document.querySelector("#new-strategy");
 const newGroupIdEl = document.querySelector("#new-group-id");
 const newAutoHint = document.querySelector("#new-auto-hint");
+const newPin = document.querySelector("#new-pin");
+const newLinkLabel = document.querySelector("#new-link-label");
+const newLink = document.querySelector("#new-link");
 const newOrderError = document.querySelector("#new-order-error");
 const countFormat = new Intl.NumberFormat("ru-RU");
 const FOLD_KEY = "nm-portfolio-folded";
@@ -123,6 +128,7 @@ const state = {
   dragging: "",
   folding: false,
   editing: "",
+  editChanges: { market: false, pin: false, link: false },
   typedPrice: "",
   onYes: null,
   onNo: null,
@@ -188,6 +194,29 @@ function ask(text, onYes, onNo, yesLabel) {
   confirmEl.hidden = false;
 }
 
+const LINK_HINT = "После подтверждения изменений создастся ордер максимального ранга с той же ценой, количеством и видимостью. На маркете это два разных ордера, а здесь они один запас: продажа одного списывает штуку у другого. Если у связанного осталась одна штука, он удаляется. Прокачка в игре остаётся на вас: на максимальный ранг может уйти много эндо.";
+const UNLINK_HINT = "После подтверждения изменений связь снимется. Ордер максимального ранга удалится с маркета и из портфеля. Ордер нулевого ранга останется.";
+
+function confirmNewLink() {
+  if (!newLink.checked) return;
+  newLink.checked = false;
+  ask(LINK_HINT, () => { newLink.checked = true; }, null, "Продолжить");
+}
+
+function confirmEditLink() {
+  const next = editLink.checked;
+  const current = editLink.dataset.linked === "1";
+  if (next === current) {
+    state.editChanges.link = false;
+    return;
+  }
+  editLink.checked = current;
+  ask(next ? LINK_HINT : UNLINK_HINT, () => {
+    editLink.checked = next;
+    state.editChanges.link = true;
+  }, null, "Продолжить");
+}
+
 function busy() {
   const el = document.activeElement;
   return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden || !newOrderModal.hidden);
@@ -202,8 +231,14 @@ editForm.addEventListener("submit", (event) => {
   saveEdit();
 });
 editStrategy.addEventListener("change", () => {
+  state.editChanges.market = true;
   applyStrategy(editStrategy.value);
 });
+for (const input of [editPrice, editQuantity, editRank]) {
+  input.addEventListener("input", () => { state.editChanges.market = true; });
+}
+editPin.addEventListener("change", () => { state.editChanges.pin = true; });
+editLink.addEventListener("change", confirmEditLink);
 for (const [value, label] of STRATEGIES) {
   const option = document.createElement("option");
   option.value = value;
@@ -223,6 +258,8 @@ newOrderClose.addEventListener("click", closeNewOrder);
 newOrderCancel.addEventListener("click", closeNewOrder);
 newOrderForm.addEventListener("submit", createOrder);
 newStrategyEl.addEventListener("change", updateNewStrategy);
+newRankEl.addEventListener("change", paintNewItemFields);
+newLink.addEventListener("change", confirmNewLink);
 newItemEl.addEventListener("input", () => {
   newItemEl.dataset.itemId = "";
   paintNewItemFields();
@@ -295,6 +332,9 @@ function paintNewItemFields() {
     newSubtypeEl.appendChild(option);
   }
   newStarsEl.hidden = !item?.sculpture;
+  const canLink = Boolean(item?.mod && item.maxRank > 0 && countInput(newRankEl.value, 0) === 0);
+  newLinkLabel.hidden = !canLink;
+  if (!canLink) newLink.checked = false;
   updateCreateSubmit();
 }
 
@@ -449,6 +489,8 @@ async function createOrder(event) {
     quantity,
     strategy,
     groupId: newGroupIdEl.value,
+    pinned: newPin.checked,
+    linked: newLink.checked,
   };
   if (item.perTradeAllowed) body.perTrade = perTrade;
   if (Number.isInteger(item.maxRank)) {
@@ -1160,34 +1202,10 @@ function rowActions(row) {
     box.appendChild(repeat);
     return box;
   }
-  const sold = iconButton("Продано", soldIcon(), () => sellOrder(row.id));
+  const sold = iconButton("Продать", soldIcon(), () => sellOrder(row.id));
   const edit = iconButton("Изменить", pencilIcon(), () => openEdit(row));
   box.append(sold, edit);
-  if ((row.mod && row.rank === 0 && row.maxRank > 0) || row.linkId) {
-    const linked = Boolean(row.linkId);
-    const button = iconButton(linked ? "Снять связь" : "Связать ранги", linkIcon(), () => confirmLink(row));
-    if (linked) button.classList.add("is-linked");
-    box.appendChild(button);
-  }
   return box;
-}
-
-function confirmLink(row) {
-  if (row.linkId) {
-    ask(
-      "Связь снимется. Ордер максимального ранга удалится с маркета и из портфеля. Ордер нулевого ранга останется.",
-      () => postAction("/api/trade/unlink", row.id),
-      null,
-      "Удалить",
-    );
-    return;
-  }
-  ask(
-    "Создастся ордер максимального ранга с той же ценой, количеством и видимостью. На маркете это два разных ордера, а здесь они один запас: продажа одного списывает штуку у другого. Если у связанного осталась одна штука, он удаляется. Прокачка в игре остаётся на вас: на максимальный ранг может уйти много эндо.",
-    () => postAction("/api/trade/link", row.id),
-    null,
-    "Создать",
-  );
 }
 
 async function sellOrder(id) {
@@ -1220,6 +1238,7 @@ async function postAction(url, id, closeEditor) {
 
 function openEdit(row) {
   state.editing = row.id;
+  state.editChanges = { market: false, pin: false, link: false };
   editName.textContent = row.name;
   const picture = row.icon || row.thumb || "";
   editImage.hidden = !picture;
@@ -1230,8 +1249,11 @@ function openEdit(row) {
   applyStrategy(editStrategy.value);
   editPinLabel.hidden = false;
   editPin.checked = Boolean(row.pinned);
+  editLink.checked = Boolean(row.linkId);
+  editLink.dataset.linked = row.linkId ? "1" : "0";
+  editLinkLabel.hidden = !(row.linkId || (row.mod && row.rank === 0 && row.maxRank > 0));
   editDelete.textContent = "Удалить ордер";
-  editSubmit.textContent = "Обновить";
+  editSubmit.textContent = "Применить изменения";
   const ranked = Number.isInteger(row.rank) && Number.isInteger(row.maxRank);
   editRankLabel.hidden = !ranked;
   editRankHint.hidden = !ranked;
@@ -1251,6 +1273,7 @@ function applyStrategy(strategy) {
 
 function closeEdit() {
   state.editing = "";
+  state.editChanges = { market: false, pin: false, link: false };
   editEl.hidden = true;
   showEditError("");
 }
@@ -1261,31 +1284,74 @@ function showEditError(text) {
 }
 
 async function saveEdit() {
-  const strategy = editStrategy.value;
-  const price = strategy === "manual" ? countInput(editPrice.value, 1) : null;
-  const quantity = countInput(editQuantity.value, 1);
-  if ((strategy === "manual" && price == null) || quantity == null) {
-    showEditError("Цена и количество — целые числа от 1.");
+  if (!state.editing) return;
+  const changes = state.editChanges;
+  if (!changes.market && !changes.pin && !changes.link) {
+    closeEdit();
     return;
   }
-  const body = { id: state.editing, price, quantity, strategy, pinned: editPin.checked };
-  if (!editRankLabel.hidden) {
-    const rank = countInput(editRank.value, 0);
-    if (rank == null) {
-      showEditError("Ранг — целое число от нуля.");
+  let body = null;
+  if (changes.market) {
+    const strategy = editStrategy.value;
+    const price = strategy === "manual" ? countInput(editPrice.value, 1) : null;
+    const quantity = countInput(editQuantity.value, 1);
+    if ((strategy === "manual" && price == null) || quantity == null) {
+      showEditError("Цена и количество — целые числа от 1.");
       return;
     }
-    body.rank = rank;
+    body = { id: state.editing, price, quantity, strategy, pinned: editPin.checked };
+    if (!editRankLabel.hidden) {
+      const rank = countInput(editRank.value, 0);
+      if (rank == null) {
+        showEditError("Ранг — целое число от нуля.");
+        return;
+      }
+      body.rank = rank;
+    }
   }
-  const payload = await post("/api/trade/edit", body);
-  if (!payload) return;
-  state.board = payload;
-  if (payload.error) {
-    showEditError(payload.error);
-    return;
+
+  editSubmit.disabled = true;
+  showEditError("");
+  try {
+    let payload;
+    if (changes.market) {
+      payload = await post("/api/trade/edit", body);
+    } else if (changes.pin) {
+      payload = await post("/api/trade/pin", { id: state.editing, pinned: editPin.checked });
+    }
+    if (payload) {
+      state.board = payload;
+      if (payload.error) {
+        showEditError(payload.error);
+        return;
+      }
+      if (changes.market) {
+        changes.market = false;
+        changes.pin = false;
+      } else if (changes.pin) {
+        changes.pin = false;
+      }
+      render(true);
+    } else if (changes.market || changes.pin) {
+      return;
+    }
+    if (changes.link) {
+      payload = await post(editLink.checked ? "/api/trade/link" : "/api/trade/unlink", { id: state.editing });
+      if (!payload) return;
+      state.board = payload;
+      if (payload.error) {
+        showEditError(payload.error);
+        render(true);
+        return;
+      }
+    }
+    closeEdit();
+    render(true);
+  } catch {
+    showEditError("Не удалось связаться с сервером. Проверьте ордер на маркете перед повторной попыткой.");
+  } finally {
+    editSubmit.disabled = false;
   }
-  closeEdit();
-  render(true);
 }
 
 function countInput(value, minimum) {
@@ -1311,15 +1377,11 @@ function iconButton(label, svg, onClick) {
 }
 
 function soldIcon() {
-  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 5.2h6.2v7.2H2.2z" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.4 5.2 5.3 3h4.4l1.9 2.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10.2 8.2H14M12.2 6.4 14 8.2l-1.8 1.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return '<img class="tradable-icon" src="/marks/tradable.png" alt="" aria-hidden="true">';
 }
 
 function pencilIcon() {
   return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.2 3.2 12.8 6.8 6 13.6H2.4V10z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8.2 4.2 11.8 7.8" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
-}
-
-function linkIcon() {
-  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.6 9.4 9.4 6.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M8.8 4.2 10 3a2.4 2.4 0 0 1 3.4 3.4L12.2 7.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M7.2 11.8 6 13a2.4 2.4 0 0 1-3.4-3.4l1.2-1.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 }
 
 function bindOrderDrag(tr, orderId, linkId) {

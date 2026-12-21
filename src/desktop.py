@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -253,6 +254,98 @@ class DesktopApi:
         return {"url": f"https://warframe.market/auth/{provider}?device_id={device_id}"}
 
 
+class WindowState:
+    KEY = "desktop-window-state"
+
+    def __init__(self, store, screens) -> None:
+        self._store = store
+        self._lock = threading.Lock()
+        self._timer = None
+        self._window = None
+        self._maximized = False
+        self._state = {}
+        self._kwargs = self._restore_kwargs(screens)
+
+    def _restore_kwargs(self, screens: list) -> dict:
+        try:
+            saved = json.loads(self._store.meta_get(self.KEY, "{}"))
+            width = int(saved["width"])
+            height = int(saved["height"])
+            x = int(saved["x"])
+            y = int(saved["y"])
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        if width < 900 or height < 650:
+            return {}
+        result = {"width": width, "height": height, "maximized": bool(saved.get("maximized"))}
+        visible = False
+        for screen in screens:
+            overlap_x = min(x + width, screen.x + screen.width) - max(x, screen.x)
+            overlap_y = min(y + height, screen.y + screen.height) - max(y, screen.y)
+            if overlap_x >= 80 and overlap_y >= 60:
+                visible = True
+                break
+        if visible:
+            result.update({"x": x, "y": y})
+        return result
+
+    def create_kwargs(self) -> dict:
+        return dict(self._kwargs)
+
+    def attach(self, window) -> None:
+        self._window = window
+        self._maximized = bool(self._kwargs.get("maximized"))
+        self._state = {
+            "x": int(self._kwargs.get("x", 0)),
+            "y": int(self._kwargs.get("y", 0)),
+            "width": int(self._kwargs.get("width", 1280)),
+            "height": int(self._kwargs.get("height", 850)),
+            "maximized": self._maximized,
+        }
+        window.events.moved += self._moved
+        window.events.resized += self._resized
+        window.events.maximized += self._maximize
+        window.events.restored += self._restore
+        window.events.closed += self.flush
+
+    def _moved(self, x: int, y: int) -> None:
+        if self._maximized:
+            return
+        self._state.update({"x": x, "y": y})
+        self._schedule()
+
+    def _resized(self, width: int, height: int) -> None:
+        if self._maximized:
+            return
+        self._state.update({"width": width, "height": height})
+        self._schedule()
+
+    def _maximize(self) -> None:
+        self._maximized = True
+        self._state["maximized"] = True
+        self._schedule()
+
+    def _restore(self) -> None:
+        self._maximized = False
+        self._state["maximized"] = False
+        self._schedule()
+
+    def _schedule(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(0.5, self.flush)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def flush(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._store.meta_set(self.KEY, json.dumps(self._state))
+
+
 def _record_browser_response(window, response) -> None:
     try:
         url = urllib.parse.urlsplit(response.url)
@@ -304,13 +397,15 @@ def main() -> None:
         return
     threading.Thread(target=server.serve_forever, name="desktop-server", daemon=True).start()
     api = DesktopApi()
+    window_state = WindowState(app.store, webview.screens)
+    options = {"width": 1280, "height": 850, "min_size": (900, 650)}
+    options.update(window_state.create_kwargs())
     window = webview.create_window(
         "Ninja Market",
         f"http://{app.HOST}:{app.PORT}/desktop/resume",
-        width=1280,
-        height=850,
-        min_size=(900, 650),
+        **options,
     )
+    window.events.shown += window_state.attach
     api.main_window = window
     app.oauth_controller = api
     window.events.response_received += lambda response: _record_browser_response(window, response)

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Моды разлома — Ninja Market</title>
-  <link rel="stylesheet" href="/style.css?v=13">
+  <link rel="stylesheet" href="/style.css?v=15">
 </head>
 <body>
   <header class="top">
@@ -17,6 +17,7 @@
     <p id="status" class="status">Загрузка…</p>
     <button type="button" id="new-riven" class="refresh">Добавить мод разлома</button>
     <button type="button" id="roll-helper-open" class="refresh" disabled>Помощник по роллам</button>
+    <button type="button" id="reroll-quote-open" class="refresh" disabled>Ролл кост</button>
     <p id="error" class="error" hidden></p>
     <p id="gate" class="hint" hidden>Нужен вход. Гостю свои моды разлома недоступны.</p>
     <p id="empty" class="empty" hidden>На аукционе нет открытых модов разлома.</p>
@@ -63,6 +64,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       </button>
       <h2 id="create-title">Новый мод разлома</h2>
+      <div id="create-draft-banner" class="create-draft-banner" hidden>
+        <span>Черновик восстановлен</span>
+        <button type="button" id="create-draft-clear" class="chip">Очистить</button>
+      </div>
       <div class="create-field">
         <label for="create-weapon">Оружие</label>
         <div class="autocomplete">
@@ -150,6 +155,30 @@
       </div>
     </div>
   </div>
+  <div class="modal" id="reroll-quote" hidden>
+    <form class="modal-card riven-dialog reroll-quote-dialog" id="reroll-quote-form" role="dialog" aria-modal="true" aria-labelledby="reroll-quote-title">
+      <button type="button" id="reroll-quote-close" class="icon-button modal-close" aria-label="Закрыть" title="Закрыть">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <h2 id="reroll-quote-title">Ролл кост</h2>
+      <div class="create-field">
+        <label for="reroll-quote-weapon">Название оружия</label>
+        <div class="autocomplete">
+          <input id="reroll-quote-weapon" autocomplete="off" placeholder="Начните вводить название" required>
+          <div id="reroll-quote-weapons" class="autocomplete-list" hidden></div>
+        </div>
+      </div>
+      <div class="create-field">
+        <label for="reroll-quote-result">Цена под ролл</label>
+        <input id="reroll-quote-result" placeholder="—" readonly>
+      </div>
+      <p id="reroll-quote-detail" class="hint" role="status" hidden></p>
+      <p id="reroll-quote-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="reroll-quote-create" class="chip" hidden>Создать контракт</button>
+      </div>
+    </form>
+  </div>
   <div class="modal" id="valuation-confirm" hidden>
     <div class="modal-card riven-dialog" role="dialog" aria-modal="true" aria-labelledby="valuation-confirm-title">
       <h2 id="valuation-confirm-title">Начать оценку?</h2>
@@ -172,6 +201,6 @@
     </div>
   </div>
   <script src="/shell.js"></script>
-  <script src="/rivens.js?v=14"></script>
+  <script src="/rivens.js?v=21"></script>
 </body>
 </html>

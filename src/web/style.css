@@ -1279,6 +1279,9 @@ button.riven-card {
   scrollbar-gutter: stable;
 }
 .create-dialog h2 { margin: 0 36px 20px 0; font-size: 20px; }
+.create-draft-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -8px 0 16px; color: var(--muted); font-size: 13px; }
+.create-draft-banner[hidden] { display: none; }
+.create-draft-banner .chip { min-height: 30px; padding: 4px 10px; }
 .create-field { display: grid; gap: 7px; margin-bottom: 16px; color: var(--muted); }
 .create-field input,
 .create-field select,
@@ -1367,7 +1370,9 @@ button.riven-card {
 .autocomplete-option:hover,
 .autocomplete-option.is-active { background: var(--panel); color: var(--accent); }
 #create-submit:disabled, #new-riven:disabled, #create-quote:disabled,
-#roll-helper-open:disabled, #roll-helper-analyze:disabled { opacity: 0.55; cursor: default; }
+#roll-helper-open:disabled, #roll-helper-analyze:disabled,
+#reroll-quote-open:disabled { opacity: 0.55; cursor: default; }
+#reroll-quote-result[readonly] { color: var(--text); font-weight: 600; }
 
 .roll-helper-dialog {
   position: relative;

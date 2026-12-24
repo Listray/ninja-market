@@ -3,6 +3,7 @@ import _bootstrap
 import sqlite3
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from riven_archive import RivenArchive
@@ -52,6 +53,9 @@ with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / 
     repeated = [dict(original[0]), dict(original[1])]
     repeated[0] = {**repeated[0], "owner": {"status": "ingame"}}
     assert archive.record_search("test", [], "", repeated, fetched_at="2026-01-02T00:00:00+00:00") == 0
+    latest = archive.latest_search("test", [], "")
+    assert latest["requestedAt"] == "2026-01-02T00:00:00+00:00" and latest["resultCount"] == 2, latest
+    assert archive.latest_search("test", ["a"], "") is None
     rows = {row["body"]["id"]: row for row in archive.contracts("test")}
     assert rows["fodder"]["firstSeenAt"] == "2026-01-01T00:00:00+00:00"
     assert rows["fodder"]["updatedAt"] == "2026-01-01T00:00:00+00:00"
@@ -156,5 +160,65 @@ with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / 
     assert all(row["median"] == 300 for row in status["positives"] + status["negatives"])
     assert client.calls == [], client.calls
     print("4. Оценка и roll helper: архив подмешивается, политика истории заменяется — ок")
+
+class RerollQuoteClient:
+    def __init__(self):
+        self.calls = []
+
+    def riven_auctions(self, weapon, positives=None, negative=""):
+        self.calls.append((weapon, positives, negative))
+        return [auction(f"offer-{index}", 20 + index) for index in range(12)]
+
+
+def reroll_book(client, archive):
+    book = RivenBook(client, archive=archive)
+    book._weapons = {"test": "Test"}
+    book._stats = {"a": "A"}
+    book._weapon_data = {"test": {"slug": "test", "name": "Test", "rivenType": "pistol"}}
+    return book
+
+
+with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / "archive.db") as archive:
+    original = [auction(f"offer-{index}", 10 + index) for index in range(12)]
+    archive.record_search("test", [], "", original, _search_price_stats(original), datetime.now(timezone.utc).isoformat())
+    client = RerollQuoteClient()
+    book = reroll_book(client, archive)
+    result = book.reroll_quote({"weapon": "test"})
+    assert result["estimate"] == 13 and result["count"] == 12 and result["source"] == "archive", result
+    assert client.calls == [], client.calls
+    assert book.reroll_quote({"weapon": "missing"})["error"] == "Выберите оружие из списка"
+    print("5. Ролл кост: свежие 12 предложений из архива не требуют запроса — ок")
+
+
+for label, requested_at, initial_count in (
+    ("устаревшие", "2020-01-01T00:00:00+00:00", 12),
+    ("недостаточные", datetime.now(timezone.utc).isoformat(), 3),
+):
+    with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / "archive.db") as archive:
+        original = [auction(f"offer-{index}", 10 + index) for index in range(initial_count)]
+        archive.record_search("test", [], "", original, _search_price_stats(original), requested_at)
+        client = RerollQuoteClient()
+        book = reroll_book(client, archive)
+        result = book.reroll_quote({"weapon": "test"})
+        assert result["estimate"] == 23 and result["count"] == 12 and result["source"] == "market", (label, result)
+        assert client.calls == [("test", None, "")], (label, client.calls)
+        client.calls.clear()
+        cached = book.reroll_quote({"weapon": "test"})
+        assert cached["source"] == "archive" and cached["estimate"] == 23, (label, cached)
+        assert client.calls == [], (label, client.calls)
+print("6. Ролл кост: старая и маленькая выборки обновляются, затем используется архив — ок")
+
+with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / "archive.db") as archive:
+    book = reroll_book(RerollQuoteClient(), archive)
+    draft = {"mode": "manual", "weapon": "", "weaponName": "Част", "attributes": [{"slug": "", "name": "Уро", "value": "", "positive": True}], "price": ""}
+    assert book.create_draft() == {"draft": None}
+    saved = book.save_create_draft({"draft": draft})
+    assert saved["ok"] and saved["updatedAt"], saved
+    restored = book.create_draft()["draft"]
+    assert restored["payload"] == draft and restored["updatedAt"] == saved["updatedAt"], restored
+    assert "неверно" in book.save_create_draft({"draft": []})["error"]
+    assert book.clear_create_draft() == {"ok": True}
+    assert book.create_draft() == {"draft": None}
+    print("7. Черновик: частичная форма сохраняется, восстанавливается и удаляется — ок")
 
 print("все проверки архива разломов прошли")

@@ -81,6 +81,11 @@ class RivenArchive:
                 ON riven_contracts (weapon);
             CREATE INDEX IF NOT EXISTS riven_contracts_roll
                 ON riven_contracts (weapon, roll_key);
+            CREATE TABLE IF NOT EXISTS riven_drafts (
+                id TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -132,6 +137,32 @@ class RivenArchive:
         with self._lock, self._con:
             return self._store_contracts_locked(auctions, fetched_at or _now())
 
+    def draft(self, draft_id: str) -> dict | None:
+        with self._lock:
+            row = self._con.execute(
+                "SELECT payload, updated_at FROM riven_drafts WHERE id = ?",
+                (draft_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {"payload": json.loads(row["payload"]), "updatedAt": row["updated_at"]}
+
+    def save_draft(self, draft_id: str, payload: dict) -> str:
+        stamp = _now()
+        with self._lock, self._con:
+            self._con.execute(
+                """
+                INSERT INTO riven_drafts (id, payload, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
+                """,
+                (draft_id, _json(payload), stamp),
+            )
+        return stamp
+
+    def delete_draft(self, draft_id: str) -> None:
+        with self._lock, self._con:
+            self._con.execute("DELETE FROM riven_drafts WHERE id = ?", (draft_id,))
+
     def contracts(self, weapon: str) -> list[dict]:
         with self._lock:
             rows = self._con.execute(
@@ -175,6 +206,25 @@ class RivenArchive:
                 """,
                 (weapon, _json(tuple(sorted(positives))), negative),
             ).fetchone() is not None
+
+    def latest_search(self, weapon: str, positives: list[str] | tuple[str, ...], negative: str) -> dict | None:
+        with self._lock:
+            row = self._con.execute(
+                """
+                SELECT requested_at, result_count, complete, price_stats FROM riven_searches
+                WHERE weapon = ? AND positives = ? AND negative = ?
+                ORDER BY requested_at DESC, id DESC LIMIT 1
+                """,
+                (weapon, _json(tuple(sorted(positives))), negative),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "requestedAt": row["requested_at"],
+            "resultCount": row["result_count"],
+            "complete": bool(row["complete"]),
+            "priceStats": json.loads(row["price_stats"]),
+        }
 
     def _store_contracts_locked(self, auctions: list[dict], stamp: str) -> int:
         prepared = {}

@@ -538,4 +538,10 @@ invalid_payload = {
 assert "только одна комбинированная" in book._prepare_stats(invalid_payload)["error"]
 print("26. Два spliced-стата отклоняются в оценке, обучении и форме — ок")
 
+valuation_row = {"rollKind": True, "weaponSlug": "test", "positiveSlugs": ["x", "y", "z"], "negativeSlug": "n"}
+with patch.object(helper_book, "_new_quote_row", return_value=valuation_row), patch.object(helper_book, "_enqueue_task", return_value={"id": 999}) as enqueue:
+    helper_book.valuation_start("token", {"source": "reroll-quote", "draft": {"name": "Test"}})
+assert enqueue.call_args.args[1]["type"] == "reroll-quote", enqueue.call_args
+print("27. Фоновая оценка сохраняет источник Ролл кост — ок")
+
 print("все проверки оценки разломов прошли")

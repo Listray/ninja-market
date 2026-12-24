@@ -27,10 +27,22 @@ const rollHelperErrorEl = document.querySelector("#roll-helper-error");
 const rollHelperResultsEl = document.querySelector("#roll-helper-results");
 const rollHelperPositivesEl = document.querySelector("#roll-helper-positives");
 const rollHelperNegativesEl = document.querySelector("#roll-helper-negatives");
+const rerollQuoteOpenEl = document.querySelector("#reroll-quote-open");
+const rerollQuoteEl = document.querySelector("#reroll-quote");
+const rerollQuoteFormEl = document.querySelector("#reroll-quote-form");
+const rerollQuoteCloseEl = document.querySelector("#reroll-quote-close");
+const rerollQuoteWeaponEl = document.querySelector("#reroll-quote-weapon");
+const rerollQuoteWeaponsEl = document.querySelector("#reroll-quote-weapons");
+const rerollQuoteResultEl = document.querySelector("#reroll-quote-result");
+const rerollQuoteDetailEl = document.querySelector("#reroll-quote-detail");
+const rerollQuoteErrorEl = document.querySelector("#reroll-quote-error");
+const rerollQuoteCreateEl = document.querySelector("#reroll-quote-create");
 const createEl = document.querySelector("#create");
 const createFormEl = document.querySelector("#create-form");
 const createTitleEl = document.querySelector("#create-title");
 const createCancelEl = document.querySelector("#create-cancel");
+const createDraftBannerEl = document.querySelector("#create-draft-banner");
+const createDraftClearEl = document.querySelector("#create-draft-clear");
 const createWeaponEl = document.querySelector("#create-weapon");
 const createWeaponsEl = document.querySelector("#create-weapons");
 const createNameEl = document.querySelector("#create-name");
@@ -98,6 +110,11 @@ let createOptions = null;
 let optionsPromise = null;
 let creating = false;
 let editingRow = null;
+let createReturnTo = "";
+let createMode = "manual";
+let createDraftTimer = null;
+let createDraftTicket = 0;
+let createDraftSaveQueue = Promise.resolve();
 let loadPromise = null;
 let loadTimer = null;
 let rollHelperWired = false;
@@ -106,6 +123,9 @@ let rollHelperJobId = null;
 let rollHelperRunning = false;
 let rollHelperPollTimer = null;
 let rollHelperMotion = null;
+let rerollQuoteWired = false;
+let rerollQuoteTicket = 0;
+let rerollQuoteEstimate = null;
 let valuationRequest = null;
 let valuationResultTask = null;
 const rivenCards = new Map();
@@ -140,6 +160,7 @@ async function loadRivens() {
     }
     newEl.disabled = false;
     rollHelperOpenEl.disabled = false;
+    rerollQuoteOpenEl.disabled = false;
     const board = await response.json();
     errorEl.hidden = true;
     if (board.error) {
@@ -558,6 +579,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if (!valuationConfirmEl.hidden) closeValuationConfirm();
   else if (!valuationResultEl.hidden) valuationResultCloseEl.click();
+  else if (!rerollQuoteEl.hidden) closeRerollQuote();
   else if (!rollHelperEl.hidden) closeRollHelper();
   else if (!createEl.hidden) closeCreate();
   else if (!quoteEl.hidden) closeQuote();
@@ -627,6 +649,132 @@ function closeRollHelper() {
   rollHelperWeaponEl.autocompleteHide?.();
   rollHelperEl.hidden = true;
   rollHelperOpenEl.focus();
+}
+
+function showRerollQuoteError(text) {
+  rerollQuoteErrorEl.hidden = !text;
+  rerollQuoteErrorEl.textContent = text;
+}
+
+function rerollQuoteWeaponChanged() {
+  rerollQuoteTicket += 1;
+  rerollQuoteFormEl.setAttribute("aria-busy", "false");
+  rerollQuoteResultEl.value = "";
+  rerollQuoteEstimate = null;
+  rerollQuoteCreateEl.hidden = true;
+  rerollQuoteDetailEl.hidden = true;
+  rerollQuoteDetailEl.textContent = "";
+  showRerollQuoteError("");
+  if (rerollQuoteWeaponEl.dataset.slug) startRerollQuote();
+}
+
+async function openRerollQuote() {
+  if (!rerollQuoteEl.hidden) return;
+  if (!quoteEl.hidden) closeQuote();
+  rerollQuoteWeaponEl.value = "";
+  rerollQuoteWeaponEl.dataset.slug = "";
+  rerollQuoteWeaponChanged();
+  rerollQuoteDetailEl.textContent = "Загрузка справочников…";
+  rerollQuoteDetailEl.hidden = false;
+  rerollQuoteEl.hidden = false;
+  rerollQuoteWeaponEl.focus();
+  try {
+    await loadCreateOptions();
+    if (rerollQuoteEl.hidden) return;
+    if (!rerollQuoteWired) {
+      wireAutocomplete(rerollQuoteWeaponEl, rerollQuoteWeaponsEl,
+        () => createOptions.weapons.map((weapon) => ({ value: weapon.slug, label: weapon.name })),
+        rerollQuoteWeaponChanged);
+      rerollQuoteWired = true;
+    }
+    rerollQuoteDetailEl.hidden = true;
+    rerollQuoteDetailEl.textContent = "";
+  } catch (error) {
+    if (rerollQuoteEl.hidden) return;
+    rerollQuoteDetailEl.hidden = true;
+    rerollQuoteDetailEl.textContent = "";
+    showRerollQuoteError(error.message || "Не удалось загрузить справочники");
+  }
+}
+
+function closeRerollQuote() {
+  if (rerollQuoteEl.hidden) return;
+  rerollQuoteTicket += 1;
+  rerollQuoteWeaponEl.autocompleteHide?.();
+  rerollQuoteEl.hidden = true;
+  rerollQuoteOpenEl.focus();
+}
+
+function paintRerollQuote(payload) {
+  rerollQuoteEstimate = payload.estimate;
+  rerollQuoteCreateEl.hidden = false;
+  rerollQuoteResultEl.value = `${countFormat.format(payload.estimate)} п.`;
+  const date = new Date(payload.requestedAt);
+  const stamp = Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const source = payload.source === "archive"
+    ? `По данным на ${stamp || "—"}`
+    : "По свежим данным маркета";
+  const count = Number.isInteger(payload.count) ? ` · предложений: ${countFormat.format(payload.count)}` : "";
+  rerollQuoteDetailEl.textContent = source + count;
+  rerollQuoteDetailEl.hidden = false;
+}
+
+async function openRerollContract() {
+  const weapon = rerollQuoteWeaponEl.dataset.slug;
+  const price = rerollQuoteEstimate;
+  if (!weapon || !Number.isInteger(price)) return;
+  closeRerollQuote();
+  await openCreate(null, {
+    weapon,
+    attributes: [],
+    name: "",
+    mastery: 8,
+    rank: 0,
+    rerolls: 0,
+    polarity: "madurai",
+    price,
+  }, "reroll-quote");
+}
+
+async function startRerollQuote(event) {
+  event?.preventDefault();
+  const weapon = rerollQuoteWeaponEl.dataset.slug;
+  if (!weapon) return;
+  const mine = ++rerollQuoteTicket;
+  rerollQuoteFormEl.setAttribute("aria-busy", "true");
+  rerollQuoteResultEl.value = "";
+  rerollQuoteEstimate = null;
+  rerollQuoteCreateEl.hidden = true;
+  rerollQuoteDetailEl.textContent = "Считаю…";
+  rerollQuoteDetailEl.hidden = false;
+  showRerollQuoteError("");
+  try {
+    const response = await fetch("/api/rivens/reroll-quote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ weapon }),
+    });
+    const payload = await response.json();
+    if (mine !== rerollQuoteTicket) return;
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось получить цену");
+    if (!Number.isInteger(payload.estimate) || payload.estimate < 1) {
+      throw new Error("Недостаточно предложений модов под реролл для оценки");
+    }
+    paintRerollQuote(payload);
+  } catch (error) {
+    if (mine !== rerollQuoteTicket) return;
+    rerollQuoteDetailEl.hidden = true;
+    rerollQuoteDetailEl.textContent = "";
+    showRerollQuoteError(error.message || "Маркет не ответил");
+  } finally {
+    if (mine === rerollQuoteTicket) rerollQuoteFormEl.setAttribute("aria-busy", "false");
+  }
 }
 
 function collapseRollHelper() {
@@ -863,17 +1011,116 @@ async function pollRollHelper(mine) {
   }
 }
 
-async function openCreate(row = null, initialDraft = null) {
-  if (creating || !createEl.hidden) return;
-  editingRow = row;
-  if (!quoteEl.hidden) closeQuote();
+function resetCreateForm() {
   createFormEl.reset();
-  createTitleEl.textContent = row ? "Редактирование мода разлома" : "Новый мод разлома";
+  createDraftBannerEl.hidden = true;
   paintCreatePolarity();
   hideCreatePolarities();
   for (const input of createFormEl.querySelectorAll(".autocomplete > input")) input.dataset.slug = "";
   paintQuoteDetails(createQuoteDetailEl, null);
   showCreateError("");
+}
+
+function isEmptyCreateDraft(draft) {
+  return !draft.weapon && !draft.weaponName.trim() && draft.attributes.length === 0 && !draft.name
+    && String(draft.mastery) === "8" && String(draft.rank) === "0" && String(draft.rerolls) === "0"
+    && draft.polarity === "madurai" && !String(draft.price).trim();
+}
+
+function scheduleCreateDraftSave() {
+  if (!["manual", "reroll-quote"].includes(createMode) || creating || createEl.hidden) return;
+  createDraftTicket += 1;
+  clearTimeout(createDraftTimer);
+  createDraftTimer = setTimeout(() => saveCreateDraft(), 400);
+}
+
+function saveCreateDraft(keepalive = false) {
+  if (!["manual", "reroll-quote"].includes(createMode) || creating || createEl.hidden) return createDraftSaveQueue;
+  clearTimeout(createDraftTimer);
+  const draft = serializeCreateDraft();
+  const empty = isEmptyCreateDraft(draft);
+  const save = createDraftSaveQueue.catch(() => {}).then(async () => {
+    try {
+      const response = await fetch(empty ? "/api/rivens/create/draft/clear" : "/api/rivens/create/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(empty ? {} : { draft }),
+        keepalive,
+      });
+      const payload = await response.json();
+      if (response.status === 401) {
+        location.href = "/login";
+        return;
+      }
+      if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось сохранить черновик");
+    } catch (error) {
+      if (!createEl.hidden) showCreateError("Не удалось сохранить черновик");
+    }
+  });
+  createDraftSaveQueue = save;
+  return save;
+}
+
+async function loadCreateDraft() {
+  await createDraftSaveQueue.catch(() => {});
+  const response = await fetch("/api/rivens/create/draft");
+  const payload = await response.json();
+  if (response.status === 401) {
+    location.href = "/login";
+    throw new Error("Нужен вход");
+  }
+  if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось восстановить черновик");
+  return payload.draft || null;
+}
+
+function queueCreateDraftClear() {
+  const clear = createDraftSaveQueue.catch(() => {}).then(async () => {
+    const response = await fetch("/api/rivens/create/draft/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const payload = await response.json();
+    if (response.status === 401) {
+      location.href = "/login";
+      return;
+    }
+    if (!response.ok || payload.error) throw new Error(payload.error || "Не удалось удалить черновик");
+  });
+  createDraftSaveQueue = clear;
+  return clear;
+}
+
+async function clearCreateDraft() {
+  if (!["manual", "reroll-quote"].includes(createMode)) return;
+  const mine = ++createDraftTicket;
+  clearTimeout(createDraftTimer);
+  createDraftClearEl.disabled = true;
+  showCreateError("");
+  try {
+    await queueCreateDraftClear();
+    if (mine !== createDraftTicket) return;
+    resetCreateForm();
+    refreshStatOptions();
+    refreshCreateQuoteText();
+    createWeaponEl.focus();
+  } catch (error) {
+    showCreateError(error.message || "Не удалось удалить черновик");
+  } finally {
+    createDraftClearEl.disabled = false;
+  }
+}
+
+async function openCreate(row = null, initialDraft = null, returnTo = "") {
+  if (creating || !createEl.hidden) return;
+  editingRow = row;
+  createReturnTo = returnTo;
+  createMode = row ? "edit" : returnTo === "reroll-quote" ? "reroll-quote" : "manual";
+  const restoreTicket = ++createDraftTicket;
+  clearTimeout(createDraftTimer);
+  if (!quoteEl.hidden) closeQuote();
+  resetCreateForm();
+  createTitleEl.textContent = row ? "Редактирование мода разлома" : "Новый мод разлома";
   createSubmitEl.disabled = true;
   createQuoteEl.disabled = true;
   createSubmitEl.textContent = "Загрузка справочников…";
@@ -885,7 +1132,46 @@ async function openCreate(row = null, initialDraft = null) {
     if (createEl.hidden) return;
     fillCreateOptions(options);
     if (row) fillCreateDraft(row.draft);
-    else if (initialDraft) fillCreateDraft(initialDraft);
+    else if (initialDraft && createMode === "reroll-quote") {
+      let record = null;
+      try {
+        record = await loadCreateDraft();
+      } catch (error) {
+        if (!createEl.hidden) showCreateError(error.message || "Не удалось восстановить черновик");
+      }
+      if (createEl.hidden) return;
+      if (createDraftTicket === restoreTicket) {
+        if (record?.payload?.mode === "reroll-quote") {
+          fillCreateDraft({
+            ...record.payload,
+            weapon: initialDraft.weapon,
+            price: initialDraft.price,
+          });
+          createDraftBannerEl.hidden = false;
+        } else {
+          if (record) {
+            try {
+              await queueCreateDraftClear();
+            } catch (error) {
+              if (!createEl.hidden) showCreateError("Старый черновик не удалось удалить");
+            }
+          }
+          if (createDraftTicket === restoreTicket) fillCreateDraft(initialDraft);
+        }
+      }
+    } else if (initialDraft) fillCreateDraft(initialDraft);
+    else if (createMode === "manual") {
+      try {
+        const record = await loadCreateDraft();
+        if (createEl.hidden) return;
+        if (createDraftTicket === restoreTicket && createMode === "manual" && record) {
+          fillCreateDraft(record.payload);
+          createDraftBannerEl.hidden = false;
+        }
+      } catch (error) {
+        if (!createEl.hidden) showCreateError(error.message || "Не удалось восстановить черновик");
+      }
+    }
     refreshCreateQuoteText();
     createSubmitEl.disabled = false;
     createQuoteEl.disabled = false;
@@ -897,8 +1183,9 @@ async function openCreate(row = null, initialDraft = null) {
   }
 }
 
-function closeCreate(force = false) {
+function closeCreate(force = false, saveDraft = true) {
   if (createEl.hidden || createEl.classList.contains("is-closing") || (creating && !force)) return;
+  if (saveDraft && ["manual", "reroll-quote"].includes(createMode)) saveCreateDraft();
   animateCreate(false);
 }
 
@@ -986,6 +1273,7 @@ function fillCreateOptions(options) {
       paintCreatePolarity();
       hideCreatePolarities();
       createPolarityButtonEl.focus();
+      scheduleCreateDraftSave();
     });
     createPolarityListEl.appendChild(option);
   }
@@ -994,7 +1282,10 @@ function fillCreateOptions(options) {
   hideCreatePolarities();
   wireAutocomplete(createWeaponEl, createWeaponsEl,
     () => createOptions.weapons.map((weapon) => ({ value: weapon.slug, label: weapon.name })),
-    () => refreshStatOptions());
+    () => {
+      refreshStatOptions();
+      scheduleCreateDraftSave();
+    });
   for (const row of createFormEl.querySelectorAll("[data-stat]")) {
     const input = row.querySelector(".create-stat-name");
     wireAutocomplete(input, row.querySelector(".autocomplete-list"), () => {
@@ -1009,6 +1300,7 @@ function fillCreateOptions(options) {
       paintStatUnit(row);
       refreshRivenNames();
       refreshCreateQuoteText();
+      scheduleCreateDraftSave();
     });
   }
   refreshStatOptions();
@@ -1016,31 +1308,36 @@ function fillCreateOptions(options) {
 
 function fillCreateDraft(draft) {
   const weapon = createOptions.weapons.find((item) => item.slug === draft.weapon);
-  if (!weapon) throw new Error("Оружие этого разлома отсутствует в справочнике");
-  createWeaponEl.value = weapon.name;
-  createWeaponEl.dataset.slug = weapon.slug;
-  const positives = draft.attributes.filter((stat) => stat.positive);
-  const negatives = draft.attributes.filter((stat) => !stat.positive);
+  if (draft.weapon && !weapon) throw new Error("Оружие этого разлома отсутствует в справочнике");
+  createWeaponEl.value = weapon?.name || String(draft.weaponName || "");
+  createWeaponEl.dataset.slug = weapon?.slug || "";
+  const attributes = Array.isArray(draft.attributes) ? draft.attributes : [];
+  const positives = attributes.filter((stat) => stat.positive);
+  const negatives = attributes.filter((stat) => !stat.positive);
+  const indexed = attributes.some((stat) => Number.isInteger(stat.index));
   for (const row of createFormEl.querySelectorAll("[data-stat]")) {
     const positive = row.dataset.positive === "true";
     const index = Number(row.dataset.stat);
-    const stat = positive ? positives[index] : negatives[0];
+    const stat = indexed
+      ? attributes.find((item) => item.index === index && item.positive === positive)
+      : positive ? positives[index] : negatives[0];
     if (!stat) continue;
     const attribute = createOptions.attributes.find((item) => item.slug === stat.slug);
-    if (!attribute) continue;
     const nameInput = row.querySelector(".create-stat-name");
-    nameInput.value = attribute.name;
-    nameInput.dataset.slug = attribute.slug;
-    row.querySelector(".create-stat-value").value = String(Math.abs(stat.value));
+    nameInput.value = attribute?.name || String(stat.name || "");
+    nameInput.dataset.slug = attribute?.slug || "";
+    const value = typeof stat.value === "number" ? Math.abs(stat.value) : stat.value ?? "";
+    row.querySelector(".create-stat-value").value = String(value);
   }
-  document.querySelector("#create-mastery").value = String(draft.mastery);
-  document.querySelector("#create-rank").value = String(draft.rank);
-  document.querySelector("#create-rerolls").value = String(draft.rerolls);
-  createPriceEl.value = String(draft.price);
+  document.querySelector("#create-mastery").value = String(draft.mastery ?? 8);
+  document.querySelector("#create-rank").value = String(draft.rank ?? 0);
+  document.querySelector("#create-rerolls").value = String(draft.rerolls ?? 0);
+  createPriceEl.value = String(draft.price ?? "");
   createPolarityEl.value = POLARITIES.has(draft.polarity) ? draft.polarity : "madurai";
   paintCreatePolarity();
   refreshStatOptions();
-  const name = [...createNameEl.options].find((option) => option.value.toLowerCase() === draft.name.toLowerCase());
+  const currentName = String(draft.name || "");
+  const name = [...createNameEl.options].find((option) => option.value.toLowerCase() === currentName.toLowerCase());
   if (name) createNameEl.value = name.value;
 }
 
@@ -1189,39 +1486,66 @@ function refreshRivenNames() {
   if (names.includes(current)) createNameEl.value = current;
 }
 
-function createDraft() {
-  const weapon = selectedWeapon();
-  if (!weapon) throw new Error("Выберите оружие из списка.");
+function serializeCreateDraft() {
   const attributes = [];
   for (const row of createFormEl.querySelectorAll("[data-stat]")) {
     const nameInput = row.querySelector(".create-stat-name");
+    const value = row.querySelector(".create-stat-value").value;
     const slug = nameInput.dataset.slug || "";
-    const input = row.querySelector(".create-stat-value");
-    if (nameInput.value.trim() && !slug) throw new Error("Выберите характеристику из подсказок.");
-    if (!slug) {
-      if (input.value.trim()) throw new Error("Выберите характеристику для введённого значения.");
+    if (!slug && !nameInput.value.trim() && !value.trim()) continue;
+    attributes.push({
+      index: Number(row.dataset.stat),
+      slug,
+      name: nameInput.value,
+      value,
+      positive: row.dataset.positive === "true",
+    });
+  }
+  return {
+    mode: createMode,
+    weapon: createWeaponEl.dataset.slug || "",
+    weaponName: createWeaponEl.value,
+    attributes,
+    name: createNameEl.value,
+    mastery: document.querySelector("#create-mastery").value,
+    rank: document.querySelector("#create-rank").value,
+    rerolls: document.querySelector("#create-rerolls").value,
+    polarity: createPolarityEl.value,
+    price: createPriceEl.value,
+  };
+}
+
+function createDraft() {
+  const serialized = serializeCreateDraft();
+  const weapon = selectedWeapon();
+  if (!weapon) throw new Error("Выберите оружие из списка.");
+  const attributes = [];
+  for (const stat of serialized.attributes) {
+    if (stat.name.trim() && !stat.slug) throw new Error("Выберите характеристику из подсказок.");
+    if (!stat.slug) {
+      if (stat.value.trim()) throw new Error("Выберите характеристику для введённого значения.");
       continue;
     }
-    const normalized = input.value.trim().replace(",", ".");
+    const normalized = stat.value.trim().replace(",", ".");
     const value = Number(normalized);
     if (!normalized || !Number.isFinite(value) || value === 0) throw new Error("У всех выбранных характеристик должно быть ненулевое числовое значение.");
-    attributes.push({ slug, value, positive: row.dataset.positive === "true" });
+    attributes.push({ slug: stat.slug, value, positive: stat.positive });
   }
   if (attributes.length < 2) throw new Error("Выберите хотя бы две положительные характеристики.");
   if (new Set(attributes.map((stat) => stat.slug)).size !== attributes.length) throw new Error("Характеристики не должны повторяться.");
-  const mastery = Number(document.querySelector("#create-mastery").value);
-  const rank = Number(document.querySelector("#create-rank").value);
-  const rerolls = Number(document.querySelector("#create-rerolls").value);
-  const price = Number(document.querySelector("#create-price").value);
+  const mastery = Number(serialized.mastery);
+  const rank = Number(serialized.rank);
+  const rerolls = Number(serialized.rerolls);
+  const price = Number(serialized.price);
   if (![mastery, rank, rerolls, price].every(Number.isInteger)) throw new Error("MR, ранг, рероллы и цена должны быть целыми числами.");
   const draft = {
     weapon: weapon.slug,
     attributes,
-    name: createNameEl.value,
+    name: serialized.name,
     mastery,
     rank,
     rerolls,
-    polarity: createPolarityEl.value,
+    polarity: serialized.polarity,
     price,
   };
   if (editingRow) draft.replaceId = editingRow.id;
@@ -1241,8 +1565,15 @@ function refreshCreateQuoteText() {
   createQuoteEl.textContent = positives === 3 && negative ? "Начать оценку" : "Оценить";
 }
 
-createFormEl.addEventListener("input", refreshCreateQuoteText);
-createFormEl.addEventListener("change", refreshCreateQuoteText);
+createFormEl.addEventListener("input", () => {
+  refreshCreateQuoteText();
+  scheduleCreateDraftSave();
+});
+createFormEl.addEventListener("change", () => {
+  refreshCreateQuoteText();
+  scheduleCreateDraftSave();
+});
+window.addEventListener("pagehide", () => saveCreateDraft(true));
 
 function askValuation(request) {
   valuationRequest = request;
@@ -1362,6 +1693,7 @@ async function openValuationOrigin(task) {
   if (!draft) return;
   if (createEl.hidden) {
     if (origin.type === "advanced-edit") await openCreate({ id: draft.replaceId, draft });
+    else if (origin.type === "reroll-quote") await openCreate(null, draft, "reroll-quote");
     else await openCreate(null, draft);
   }
   const estimate = task.result?.estimate;
@@ -1392,6 +1724,10 @@ newEl.addEventListener("click", () => openCreate());
 rollHelperOpenEl.addEventListener("click", openRollHelper);
 rollHelperCloseEl.addEventListener("click", closeRollHelper);
 rollHelperAnalyzeEl.addEventListener("click", startRollHelper);
+rerollQuoteOpenEl.addEventListener("click", openRerollQuote);
+rerollQuoteCloseEl.addEventListener("click", closeRerollQuote);
+rerollQuoteFormEl.addEventListener("submit", startRerollQuote);
+rerollQuoteCreateEl.addEventListener("click", openRerollContract);
 rollHelperEl.addEventListener("click", (event) => {
   if (event.target === rollHelperEl) closeRollHelper();
 });
@@ -1404,6 +1740,7 @@ editEl.addEventListener("click", () => {
   openCreate(openRow);
 });
 createCancelEl.addEventListener("click", closeCreate);
+createDraftClearEl.addEventListener("click", clearCreateDraft);
 createEl.addEventListener("click", (event) => {
   if (!event.target.closest(".create-polarity-select")) hideCreatePolarities();
   if (!event.target.closest(".autocomplete")) {
@@ -1421,7 +1758,8 @@ createQuoteEl.addEventListener("click", async () => {
     return;
   }
   if (isFullRollDraft(draft)) {
-    askValuation({ source: editingRow ? "advanced-edit" : "create", draft });
+    const source = editingRow ? "advanced-edit" : createReturnTo === "reroll-quote" ? "reroll-quote" : "create";
+    askValuation({ source, draft });
     return;
   }
   creating = true;
@@ -1492,12 +1830,28 @@ createFormEl.addEventListener("submit", async (event) => {
       showCreateError(payload.error || "Маркет не ответил");
       return;
     }
+    const returnTo = createReturnTo;
+    let warning = payload.warning || "";
+    if (["manual", "reroll-quote"].includes(createMode)) {
+      createDraftTicket += 1;
+      clearTimeout(createDraftTimer);
+      try {
+        await queueCreateDraftClear();
+      } catch (error) {
+        warning = [warning, "Мод создан, но локальный черновик не удалось удалить"].filter(Boolean).join(" ");
+      }
+    }
+    createReturnTo = "";
     editingRow = null;
-    closeCreate(true);
+    closeCreate(true, false);
     await start();
-    if (payload.warning) {
+    if (warning) {
       errorEl.hidden = false;
-      errorEl.textContent = payload.warning;
+      errorEl.textContent = warning;
+    }
+    if (returnTo === "reroll-quote") {
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      await openRerollQuote();
     }
   } catch (error) {
     showCreateError("Маркет не ответил");

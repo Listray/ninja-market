@@ -28,7 +28,10 @@ BOOK_SECONDS = 90
 REFRESH_SECONDS = 150
 ROLL_HELPER_CACHE_SECONDS = 120
 ROLL_HELPER_RETRY_SECONDS = (5.0, 15.0, 30.0)
+REROLL_QUOTE_CACHE_SECONDS = 60 * 60 * 24
+REROLL_QUOTE_MIN_OFFERS = 12
 ARCHIVE_RATE_LIMIT_SECONDS = 900
+CREATE_DRAFT_ID = "manual-create"
 POLARITIES = {"madurai", "naramon", "vazarin", "zenurik", "unairu", "penjaga", "umbra"}
 
 
@@ -140,6 +143,88 @@ class RivenBook:
                 "attributes": [dict(row) for row in attributes],
                 "polarities": sorted(POLARITIES),
             }
+
+    def create_draft(self) -> dict:
+        if self._archive is None:
+            return {"draft": None}
+        return {"draft": self._archive.draft(CREATE_DRAFT_ID)}
+
+    def save_create_draft(self, payload: dict) -> dict:
+        draft = payload.get("draft")
+        if not isinstance(draft, dict):
+            return {"error": "Черновик заполнен неверно"}
+        if self._archive is None:
+            return {"error": "Локальный архив недоступен"}
+        updated_at = self._archive.save_draft(CREATE_DRAFT_ID, draft)
+        return {"ok": True, "updatedAt": updated_at}
+
+    def clear_create_draft(self) -> dict:
+        if self._archive is None:
+            return {"error": "Локальный архив недоступен"}
+        self._archive.delete_draft(CREATE_DRAFT_ID)
+        return {"ok": True}
+
+    def reroll_quote(self, payload: dict) -> dict:
+        try:
+            self._ensure_names()
+        except MarketError as exc:
+            return {"error": str(exc)}
+        weapon_slug = payload.get("weapon")
+        with self._lock:
+            weapon = self._weapon_data.get(weapon_slug) if isinstance(weapon_slug, str) else None
+        if weapon is None:
+            return {"error": "Выберите оружие из списка"}
+
+        cached = self._archive.latest_search(weapon_slug, [], "") if self._archive is not None else None
+        if cached:
+            stats = cached.get("priceStats", {}).get("fodder", {})
+            count = stats.get("count")
+            price = stats.get("p25")
+            try:
+                requested_at = datetime.fromisoformat(cached["requestedAt"])
+                if requested_at.tzinfo is None:
+                    requested_at = requested_at.replace(tzinfo=timezone.utc)
+                age = (datetime.now(timezone.utc) - requested_at).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                age = REROLL_QUOTE_CACHE_SECONDS + 1
+            if (
+                0 <= age <= REROLL_QUOTE_CACHE_SECONDS
+                and isinstance(count, int) and not isinstance(count, bool) and count >= REROLL_QUOTE_MIN_OFFERS
+                and isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price) and price >= 1
+            ):
+                estimate = _round(price)
+                return {
+                    "estimate": estimate,
+                    "kind": "fodder",
+                    "confidence": "high",
+                    "count": count,
+                    "source": "archive",
+                    "requestedAt": cached["requestedAt"],
+                    "explanation": [f"База переролла: {estimate} п.", f"Предложений модов под реролл: {count}."],
+                }
+
+        row = {
+            "id": "",
+            "weaponSlug": weapon_slug,
+            "positiveSlugs": [],
+            "positives": [],
+            "negativeSlug": "",
+            "negative": "",
+            "maxRank": False,
+            "rollKind": False,
+        }
+        try:
+            book = self._book(weapon_slug, [row])
+        except MarketError as exc:
+            return {"error": str(exc)}
+        result = quote_info(row, book)
+        fodder = [offer for offer in book if offer.id and not offer.roll]
+        result.update({
+            "count": len(_sample(fodder)),
+            "source": "market",
+            "requestedAt": datetime.now(timezone.utc).isoformat(),
+        })
+        return result
 
     def roll_helper_start(self, payload: dict) -> dict:
         try:
@@ -562,7 +647,7 @@ class RivenBook:
             if "error" in row:
                 return row
             origin = {
-                "type": "advanced-edit" if source == "advanced-edit" else "create",
+                "type": source if source in {"advanced-edit", "reroll-quote"} else "create",
                 "draft": copy.deepcopy(draft),
             }
             label = f"{self._weapons.get(row['weaponSlug'], row['weaponSlug'])} {draft.get('name') or ''}".strip()

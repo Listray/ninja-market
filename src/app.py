@@ -280,6 +280,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(rivens.snapshot(user["token"]))
             return
+        if path == "/api/rivens/create/draft":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.create_draft())
+            return
         if path == "/api/rivens/options":
             if not self._user():
                 self._send_json({"error": "Нужен вход"}, status=401)
@@ -319,6 +325,12 @@ class Handler(BaseHTTPRequestHandler):
             session_id = sessions.guest()
             self._send_json(sessions.public(sessions.get(session_id)), session_id=session_id)
             return
+        if path == "/api/rivens/reroll-quote":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.reroll_quote(payload))
+            return
         if path == "/api/rivens/roll-helper/start":
             if not self._user():
                 self._send_json({"error": "Нужен вход"}, status=401)
@@ -342,6 +354,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(rivens.roll_helper_cancel(payload.get("id")))
+            return
+        if path == "/api/rivens/create/draft":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.save_create_draft(payload))
+            return
+        if path == "/api/rivens/create/draft/clear":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(rivens.clear_create_draft())
             return
         if path == "/api/rivens/create":
             user = self._user()

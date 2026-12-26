@@ -17,12 +17,13 @@ const baronSaleList = document.querySelector("#baron-sale-list");
 const baronSaleEmpty = document.querySelector("#baron-sale-empty");
 const baronStrategy = document.querySelector("#baron-strategy");
 const baronGroup = document.querySelector("#baron-group");
+const baronSaleOptions = document.querySelector("#baron-sale-options");
 const baronPublish = document.querySelector("#baron-publish");
 const baronPublishStatus = document.querySelector("#baron-publish-status");
 const baronResultList = document.querySelector("#baron-result-list");
 const baronResultEmpty = document.querySelector("#baron-result-empty");
+const baronCreatedTitle = document.querySelector("#baron-created-title");
 const baronCreatedList = document.querySelector("#baron-created-list");
-const baronCreatedEmpty = document.querySelector("#baron-created-empty");
 const baronNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 const baronState = {
@@ -54,6 +55,32 @@ function baronShowError(message) {
   baronError.hidden = !message;
   baronError.textContent = message || "";
 }
+
+function baronPositionHelp(help) {
+  const tip = help.querySelector(".help-tip");
+  if (!tip) return;
+  const anchor = help.getBoundingClientRect();
+  const margin = 12;
+  const width = Math.min(300, window.innerWidth - margin * 2);
+  tip.style.width = `${width}px`;
+  tip.style.maxHeight = `${window.innerHeight - margin * 2}px`;
+  const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin));
+  let top = anchor.bottom + 8;
+  const height = tip.offsetHeight;
+  if (top + height > window.innerHeight - margin) top = Math.max(margin, anchor.top - height - 8);
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+}
+
+for (const help of document.querySelectorAll("#baron .help")) {
+  const position = () => requestAnimationFrame(() => baronPositionHelp(help));
+  help.addEventListener("mouseenter", position);
+  help.addEventListener("focusin", position);
+}
+window.addEventListener("resize", () => {
+  const help = document.querySelector("#baron .help:hover");
+  if (help) baronPositionHelp(help);
+});
 
 function baronShowScreen(name) {
   baronState.screen = name;
@@ -356,6 +383,7 @@ function baronPrepareSale() {
     baronSaleList.appendChild(row);
   }
   baronSaleEmpty.hidden = selling.length > 0;
+  baronSaleOptions.hidden = selling.length === 0;
   baronPublish.textContent = selling.length ? "Выставить на продажу" : "Показать итог";
   baronShowScreen("sale");
 }
@@ -436,7 +464,9 @@ function baronRenderResult() {
     row.append(text, quantity);
     baronCreatedList.appendChild(row);
   }
-  baronCreatedEmpty.hidden = createdItems.length > 0;
+  const hasCreated = createdItems.length > 0;
+  baronCreatedTitle.hidden = !hasCreated;
+  baronCreatedList.hidden = !hasCreated;
 }
 
 async function baronRefreshResult() {

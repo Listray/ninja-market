@@ -30,7 +30,7 @@
     <div class="controls">
       <div class="trade-actions">
         <button type="button" id="new-order" class="refresh trade-new">Добавить ордер</button>
-        <button type="button" id="baron-open" class="chip trade-baron">Дукатный киоск</button>
+        <button type="button" id="baron-open" class="refresh trade-baron">Дукатный киоск</button>
       </div>
       <div class="field-group" role="group" aria-label="Поиск по названию предмета">
         <input id="search" type="search" placeholder="Поиск по названию" autocomplete="off" aria-label="Поиск по названию предмета">
@@ -112,21 +112,26 @@
       </ol>
 
       <section id="baron-screen-settings" class="baron-screen" data-baron-screen="settings">
-        <button type="button" id="baron-separate" class="switch" aria-pressed="false">
-          <span class="switch-label">Раздельная оценка</span>
-          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-        </button>
-        <p class="hint">При раздельной оценке для каждой дукатности задаётся свой минимальный ценник.</p>
+        <div class="baron-separate-row">
+          <button type="button" id="baron-separate" class="switch" aria-pressed="false">
+            <span class="switch-label">Раздельная оценка</span>
+            <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+          </button>
+          <span class="help">
+            <button type="button" class="help-mark" aria-label="Что такое раздельная оценка">?</button>
+            <span class="help-tip" role="tooltip">Включает отдельные минимальные цены для частей с дукатностью 15, 25, 45, 65 и 100.</span>
+          </span>
+        </div>
         <div id="baron-combined-settings" class="baron-settings-grid create-numbers">
-          <label>Фильтр «дук/пл»<input id="baron-ratio" type="number" min="0" step="0.01" inputmode="decimal"></label>
-          <label>Минимальная цена, п.<input id="baron-min-price" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label><span class="baron-label">Фильтр «дук/пл» <span class="help"><button type="button" class="help-mark" aria-label="Что такое фильтр дук/пл">?</button><span class="help-tip" role="tooltip">Если дукатов за платину не меньше этого значения, предмет считается материалом для дукатов.</span></span></span><input id="baron-ratio" type="number" min="0" step="0.01" inputmode="decimal"></label>
+          <label><span class="baron-label">Минимальная цена, п. <span class="help"><button type="button" class="help-mark" aria-label="Зачем нужна минимальная цена">?</button><span class="help-tip" role="tooltip">Дешевле этой цены предмет не предлагается на продажу, независимо от коэффициента.</span></span></span><input id="baron-min-price" type="number" min="1" step="1" inputmode="numeric"></label>
         </div>
         <div id="baron-split-settings" class="baron-settings-grid create-numbers" hidden>
-          <label>Минимум для 15 дукатов, п.<input data-baron-bucket="15" type="number" min="1" step="1" inputmode="numeric"></label>
-          <label>Минимум для 25 дукатов, п.<input data-baron-bucket="25" type="number" min="1" step="1" inputmode="numeric"></label>
-          <label>Минимум для 45 дукатов, п.<input data-baron-bucket="45" type="number" min="1" step="1" inputmode="numeric"></label>
-          <label>Минимум для 65 дукатов, п.<input data-baron-bucket="65" type="number" min="1" step="1" inputmode="numeric"></label>
-          <label>Минимум для 100 дукатов, п.<input data-baron-bucket="100" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label><span class="baron-label">Минимум для 15 дукатов, п. <span class="help"><button type="button" class="help-mark" aria-label="Минимум для 15 дукатов">?</button><span class="help-tip" role="tooltip">Минимальная цена продажи для частей с дукатностью 15. Более дешёвые идут в дукатный киоск.</span></span></span><input data-baron-bucket="15" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label><span class="baron-label">Минимум для 25 дукатов, п. <span class="help"><button type="button" class="help-mark" aria-label="Минимум для 25 дукатов">?</button><span class="help-tip" role="tooltip">Минимальная цена продажи для частей с дукатностью 25. Более дешёвые идут в дукатный киоск.</span></span></span><input data-baron-bucket="25" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label><span class="baron-label">Минимум для 45 дукатов, п. <span class="help"><button type="button" class="help-mark" aria-label="Минимум для 45 дукатов">?</button><span class="help-tip" role="tooltip">Минимальная цена продажи для частей с дукатностью 45. Более дешёвые идут в дукатный киоск.</span></span></span><input data-baron-bucket="45" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label><span class="baron-label">Минимум для 65 дукатов, п. <span class="help"><button type="button" class="help-mark" aria-label="Минимум для 65 дукатов">?</button><span class="help-tip" role="tooltip">Минимальная цена продажи для частей с дукатностью 65. Более дешёвые идут в дукатный киоск.</span></span></span><input data-baron-bucket="65" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label><span class="baron-label">Минимум для 100 дукатов, п. <span class="help"><button type="button" class="help-mark" aria-label="Минимум для 100 дукатов">?</button><span class="help-tip" role="tooltip">Минимальная цена продажи для частей с дукатностью 100. Более дешёвые идут в дукатный киоск.</span></span></span><input data-baron-bucket="100" type="number" min="1" step="1" inputmode="numeric"></label>
         </div>
         <div class="modal-actions">
           <button type="button" id="baron-settings-next" class="refresh">Далее</button>
@@ -151,10 +156,7 @@
       </section>
 
       <section id="baron-screen-sale" class="baron-screen" data-baron-screen="sale" hidden>
-        <p class="hint">Эти предметы прошли фильтры. Снимите отметку с тех, которые выставлять не нужно.</p>
-        <ul id="baron-sale-list" class="baron-list"></ul>
-        <p id="baron-sale-empty" class="hint" hidden>По заданным фильтрам ничего не подошло. Можно сразу перейти к итоговой шпаргалке.</p>
-        <div class="baron-sale-options">
+        <div id="baron-sale-options" class="baron-sale-options">
           <label class="baron-strategy">Стратегия
             <select id="baron-strategy" class="strategy">
               <option value="balanced">Сбалансированная</option>
@@ -166,6 +168,8 @@
             <select id="baron-group" class="strategy"><option value="">Вне групп</option></select>
           </label>
         </div>
+        <ul id="baron-sale-list" class="baron-list"></ul>
+        <p id="baron-sale-empty" class="hint" hidden>По заданным фильтрам ничего не подошло. Можно сразу перейти к итоговой шпаргалке.</p>
         <div class="modal-actions">
           <button type="button" id="baron-sale-back" class="chip">Назад</button>
           <button type="button" id="baron-publish" class="refresh">Выставить на продажу</button>
@@ -178,9 +182,8 @@
           <h3>Сдать в дукатном киоске</h3>
           <ul id="baron-result-list" class="baron-list"></ul>
           <p id="baron-result-empty" class="hint" hidden>Предметов для дукатного киоска нет.</p>
-          <h3>Выставлено на продажу</h3>
+          <h3 id="baron-created-title">Выставлено на продажу</h3>
           <ul id="baron-created-list" class="baron-list"></ul>
-          <p id="baron-created-empty" class="hint" hidden>Пока ничего не выставлено.</p>
         </div>
         <div class="modal-actions">
           <button type="button" id="baron-restart" class="chip">Новая оценка</button>

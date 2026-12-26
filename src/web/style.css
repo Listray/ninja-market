@@ -2004,6 +2004,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .baron-dialog [hidden] { display: none; }
 .baron-dialog > h2 { margin-bottom: 10px; }
 .baron-dialog > .error { flex: 0 0 auto; margin: 10px 0 0; }
+.baron-dialog .help-tip { position: fixed; z-index: 1000; }
 .baron-steps {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -2025,7 +2026,9 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   gap: 12px;
   margin-top: 16px;
 }
+.baron-separate-row { display: flex; align-items: center; gap: 6px; }
 .baron-settings-grid label { display: grid; gap: 6px; color: var(--muted); font-size: 13px; }
+.baron-label { display: inline-flex; align-items: center; gap: 6px; }
 .baron-settings-grid input { width: 100%; box-sizing: border-box; }
 .baron-item-entry { display: flex; align-items: end; gap: 8px; flex: 0 0 auto; margin-bottom: 12px; }
 .baron-item-entry .create-field { flex: 1; }
@@ -2063,8 +2066,9 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .baron-remove:hover { color: var(--accent); }
 .baron-sale-row { grid-template-columns: 18px minmax(0, 1fr) 82px; }
 .baron-sale-row > input[type="checkbox"] { margin: 0; }
-.baron-quantity { width: 82px; box-sizing: border-box; }
-.baron-sale-options { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 14px; margin-top: 14px; flex: 0 0 auto; }
+.baron-quantity { width: 82px; min-height: 38px; box-sizing: border-box; padding: 8px 10px; background: var(--chip); border: 1px solid var(--line); border-radius: 10px; }
+.baron-quantity:focus { border-color: var(--accent); outline: none; }
+.baron-sale-options { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px; margin: 0 0 14px; flex: 0 0 auto; }
 .baron-strategy { display: flex; align-items: center; gap: 10px; }
 #baron-result-list, #baron-created-list { margin-bottom: 12px; }
 .baron-results-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }

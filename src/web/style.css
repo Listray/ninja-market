@@ -1379,10 +1379,11 @@ button.riven-card {
   display: flex;
   flex-direction: column;
   width: min(560px, 94vw);
-  max-height: 92vh;
+  height: 100vh;
+  max-height: 100vh;
   overflow: hidden;
 }
-.roll-helper-dialog.is-analysis { width: min(1120px, 94vw); height: 92vh; }
+.roll-helper-dialog.is-analysis { width: min(1120px, 94vw); height: 100vh; }
 .roll-helper-title-row { display: flex; align-items: center; gap: 9px; margin: 0 36px 20px 0; flex: 0 0 auto; }
 .roll-helper-title-row h2 { margin: 0; font-size: 20px; }
 .roll-helper-tooltip { top: calc(100% + 9px); bottom: auto; left: 0; right: auto; }
@@ -1390,13 +1391,13 @@ button.riven-card {
 .roll-helper-controls { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .roll-helper-controls .refresh { min-width: 120px; }
 .roll-helper-progress { color: var(--muted); font-size: 13px; }
-.roll-helper-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; flex: 1; min-height: 0; overflow: hidden; }
+.roll-helper-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; flex: 1; min-height: 0; overflow: hidden; scrollbar-gutter: stable; }
 .roll-helper-results[hidden] { display: none; }
 .roll-helper-results section { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .roll-helper-results h3 { margin: 0 0 10px; font-size: 15px; color: var(--up); flex: 0 0 auto; }
 .roll-helper-results section:last-child h3 { color: var(--down); }
-.roll-helper-list { display: grid; align-content: start; gap: 5px; flex: 1; min-height: 0; margin: 0; padding: 0 4px 0 0; overflow-y: auto; scrollbar-gutter: stable; list-style: none; }
-.roll-helper-list li { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; overflow: hidden; background: var(--chip); border-radius: 8px; }
+.roll-helper-list { display: grid; grid-auto-rows: max-content; align-content: start; gap: 5px; flex: 1; min-height: 0; margin: 0; padding: 0 4px 0 0; overflow-y: auto; scrollbar-gutter: stable; list-style: none; }
+.roll-helper-list li { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 8px 10px; overflow: visible; background: var(--chip); border-radius: 8px; }
 .roll-helper-list li.roll-helper-empty { padding: 8px 0; background: transparent; }
 .roll-helper-stat { display: flex; flex: 1; flex-direction: column; align-items: flex-start; min-width: 0; overflow-wrap: anywhere; }
 .roll-helper-markers { color: #e6a23c; cursor: help; font-size: 10px; font-weight: 700; letter-spacing: 3px; line-height: 1.3; }

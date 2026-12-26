@@ -241,3 +241,29 @@ assert result.get("createdId") == "new-1", result
 assert len(client.created) == 1 and len(client.mine) == 1, client.created
 assert not store.trade_links(), store.trade_links()
 print("11. Ошибка связанного ордера сохраняет созданный основной и возвращает его ID — ок")
+
+
+book, client, store = make_book([
+    order("sync-low", quantity=1),
+    order("sync-high", rank=5, quantity=3, price=20),
+], "sync")
+store.save_trade_link("sync-low", "sync-high")
+book._prune_links({"sync-low", "sync-high"}, "token", client.mine)
+assert client.updated[-1] == ("sync-high", {"platinum": 20, "quantity": 1, "visible": True, "rank": 5}), client.updated[-1]
+assert {order["id"]: order["quantity"] for order in client.mine} == {"sync-low": 1, "sync-high": 1}
+assert store.trade_links() == [("sync-low", "sync-high")]
+print("12. Загрузка выравнивает количество активной связанной пары по меньшему запасу — ок")
+
+book, client, store = make_book([
+    order("completed-low"),
+    order("completed-high", rank=5),
+], "completed-unlink")
+store.save_trade_link("completed-low", "completed-high")
+book.set_pinned("completed-low", True)
+book.sell("completed-low")
+deleted_count = len(client.deleted)
+result = book.unlink("completed-low")
+assert not result.get("error"), result.get("error")
+assert len(client.deleted) == deleted_count, client.deleted
+assert store.trade_pins() and all(not body["linkId"] for body in store.trade_pins().values()), store.trade_pins()
+print("13. Завершённые закрепы отвязываются без удаления ордеров с маркета — ок")

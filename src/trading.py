@@ -1288,7 +1288,19 @@ class TradeBook:
         if not token:
             return self._fail("Нужен вход")
         if pair is None:
-            return self._fail("Связи нет")
+            pin = self._store.trade_pins().get(order_id)
+            peer_id = str(pin.get("linkId") or "") if pin else ""
+            if not pin or not pin.get("completed") or not peer_id:
+                return self._fail("Связи нет")
+            pin["linkId"] = ""
+            self._store.save_trade_pin(order_id, pin)
+            peer = self._store.trade_pins().get(peer_id)
+            if peer:
+                peer["linkId"] = ""
+                self._store.save_trade_pin(peer_id, peer)
+            with self._lock:
+                self._error = None
+            return self.snapshot()
         _low, high = pair
         try:
             try:
@@ -1298,6 +1310,10 @@ class TradeBook:
                     raise
             self._store.delete_trade_link(high)
             self._store.delete_trade_pin(high)
+            pin = self._store.trade_pins().get(_low)
+            if pin and pin.get("linkId") == high:
+                pin["linkId"] = ""
+                self._store.save_trade_pin(_low, pin)
             self._store.resolve_price_unknown(high)
             self._store.release_order(high)
             self._reload(token)
@@ -1701,7 +1717,7 @@ class TradeBook:
             self._results = {key: value for key, value in self._results.items() if key in known}
             self._pass_at = time.monotonic() + PASS_SECONDS
         self._store.release_unknown(known)
-        self._prune_links(known)
+        self._prune_links(known, token, mine)
         print(f"Портфель: своих ордеров {len(mine)}", flush=True)
         first_error = ""
         for item_id in sorted(item_ids):
@@ -1934,10 +1950,29 @@ class TradeBook:
                 return low, high
         return None
 
-    def _prune_links(self, known: set[str]) -> None:
+    def _prune_links(self, known: set[str], token: str, mine: list[dict]) -> None:
+        orders = {order["id"]: order for order in mine}
         for low, high in self._store.trade_links():
             if low not in known or high not in known:
                 self._store.delete_trade_link(low)
+                continue
+            low_order = orders[low]
+            high_order = orders[high]
+            low_quantity = _whole(low_order.get("quantity"))
+            high_quantity = _whole(high_order.get("quantity"))
+            if low_quantity is None or high_quantity is None or low_quantity == high_quantity:
+                continue
+            quantity = min(low_quantity, high_quantity)
+            order = low_order if low_quantity > high_quantity else high_order
+            body = {
+                "platinum": _whole(order.get("platinum")) or 1,
+                "quantity": quantity,
+                "visible": order.get("visible") is not False,
+            }
+            if isinstance(order.get("rank"), int):
+                body["rank"] = order["rank"]
+            self._client.update_order(token, order["id"], body)
+            order["quantity"] = quantity
 
     def _current_link_candidates(self) -> list[dict]:
         with self._lock:
@@ -1992,7 +2027,7 @@ class TradeBook:
     def _reload(self, token: str) -> None:
         mine = self._client.my_orders(token)
         known = {order["id"] for order in mine}
-        self._prune_links(known)
+        self._prune_links(known, token, mine)
         with self._lock:
             self._mine = mine
             self._queue = [item for item in self._queue if item in known]

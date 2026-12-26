@@ -274,6 +274,7 @@ class BaronBook:
             if not raw.get("selected") or not job.get("sell"):
                 leftovers.append({
                     "item": item,
+                    "kind": "skipped" if raw.get("selected") is False and job.get("sell") else "ducats",
                     "reason": "Снят выбор" if raw.get("selected") is False and job.get("sell") else job.get("reason") or "Не выбран",
                 })
                 continue
@@ -344,7 +345,7 @@ class BaronBook:
                 error = str(exc)
             if error:
                 with self._lock:
-                    task["leftovers"].append({"item": item, "reason": error})
+                    task["leftovers"].append({"item": item, "kind": "error", "reason": error})
             with self._lock:
                 task["done"] += 1
         with self._lock:

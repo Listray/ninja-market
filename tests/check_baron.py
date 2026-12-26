@@ -145,6 +145,8 @@ assert len(trade.calls) == 2
 assert trade.calls[0]["quantity"] == 2 and trade.calls[0]["strategy"] == "balanced"
 assert all(call["groupId"] == publish_group_id for call in trade.calls)
 assert book.settings("token-a")["groupId"] == publish_group_id
+kinds = {row["item"]["id"]: row["kind"] for row in result["leftovers"]}
+assert kinds == {"failed": "error", "unchecked": "skipped", "ducats": "ducats"}, kinds
 leftovers = {row["item"]["id"]: row["reason"] for row in result["leftovers"]}
 assert leftovers == {
     "failed": "Такой ордер уже есть",

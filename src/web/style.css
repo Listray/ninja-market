@@ -2070,7 +2070,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .baron-quantity:focus { border-color: var(--accent); outline: none; }
 .baron-sale-options { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 14px; margin: 0 0 14px; flex: 0 0 auto; }
 .baron-strategy { display: flex; align-items: center; gap: 10px; }
-#baron-result-list, #baron-created-list { margin-bottom: 12px; }
+#baron-result-list, #baron-created-list, #baron-failed-list { margin-bottom: 12px; }
 .baron-results-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; }
 .baron-results-scroll .baron-list { overflow: visible; padding-right: 0; }
 .baron-dialog h3 { margin: 0 0 12px; font-size: 15px; }

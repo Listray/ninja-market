@@ -24,6 +24,8 @@ const baronResultList = document.querySelector("#baron-result-list");
 const baronResultEmpty = document.querySelector("#baron-result-empty");
 const baronCreatedTitle = document.querySelector("#baron-created-title");
 const baronCreatedList = document.querySelector("#baron-created-list");
+const baronFailedTitle = document.querySelector("#baron-failed-title");
+const baronFailedList = document.querySelector("#baron-failed-list");
 const baronNumber = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 
 const baronState = {
@@ -428,8 +430,9 @@ function baronRenderResult() {
   baronPublishStatus.textContent = task.running
     ? `Выставление ордеров: ${task.doneCount || 0}/${task.total || 0}. Можно закрыть окно — работа продолжится в фоне.`
     : `Готово: выставлено ${result.created} из ${result.total}.`;
+  const ducatItems = result.leftovers.filter((entry) => entry.kind !== "error");
   baronResultList.replaceChildren();
-  for (const entry of result.leftovers) {
+  for (const entry of ducatItems) {
     const row = document.createElement("li");
     row.className = "baron-row";
     const text = document.createElement("div");
@@ -445,7 +448,7 @@ function baronRenderResult() {
     row.append(text, reason);
     baronResultList.appendChild(row);
   }
-  baronResultEmpty.hidden = result.leftovers.length > 0;
+  baronResultEmpty.hidden = ducatItems.length > 0;
   const createdItems = result.createdItems || [];
   baronCreatedList.replaceChildren();
   for (const entry of createdItems) {
@@ -467,6 +470,26 @@ function baronRenderResult() {
   const hasCreated = createdItems.length > 0;
   baronCreatedTitle.hidden = !hasCreated;
   baronCreatedList.hidden = !hasCreated;
+  const failedItems = result.leftovers.filter((entry) => entry.kind === "error");
+  baronFailedList.replaceChildren();
+  for (const entry of failedItems) {
+    const row = document.createElement("li");
+    row.className = "baron-row";
+    const text = document.createElement("div");
+    text.className = "baron-row-text";
+    const name = document.createElement("strong");
+    name.textContent = baronItemName(entry.item);
+    const detail = document.createElement("span");
+    detail.textContent = `${entry.item.ducats} дук.`;
+    text.append(name, detail);
+    const reason = document.createElement("span");
+    reason.className = "baron-row-status";
+    reason.textContent = entry.reason;
+    row.append(text, reason);
+    baronFailedList.appendChild(row);
+  }
+  baronFailedTitle.hidden = failedItems.length === 0;
+  baronFailedList.hidden = failedItems.length === 0;
 }
 
 async function baronRefreshResult() {

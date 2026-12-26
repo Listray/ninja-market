@@ -167,4 +167,16 @@ with patch("market.time.monotonic", return_value=190.0):
     assert budget.allow_background()
 print("7. фон использует отставание от поминутного графика и запускается после простоя: ок")
 
+sch = HostScheduler(rate_per_sec=100.0, burst=5, weights={"trade": 1, "rivens": 1})
+sch.focus({"trade", "rivens"}, seconds=30)
+warmup_until = sch._focus_until
+sch.focus({"trade"}, seconds=5)
+assert sch._focus == {"trade", "rivens"}, sch._focus
+assert sch._focus_until == warmup_until
+sch.clear_focus()
+sch.focus({"trade"}, seconds=5)
+assert sch._focus == {"trade"}
+sch.clear_focus()
+print("8. одновременные приоритеты объединяются без сокращения прогрева: ок")
+
 print("все проверки планировщика прошли")

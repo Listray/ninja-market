@@ -28,7 +28,10 @@
   </header>
   <section class="panel trade-panel">
     <div class="controls">
-      <button type="button" id="new-order" class="refresh trade-new">Добавить ордер</button>
+      <div class="trade-actions">
+        <button type="button" id="new-order" class="refresh trade-new">Добавить ордер</button>
+        <button type="button" id="baron-open" class="chip trade-baron">Дукатный киоск</button>
+      </div>
       <div class="field-group" role="group" aria-label="Поиск по названию предмета">
         <input id="search" type="search" placeholder="Поиск по названию" autocomplete="off" aria-label="Поиск по названию предмета">
         <span class="lang-divider" aria-hidden="true"></span>
@@ -97,6 +100,96 @@
       </div>
     </form>
   </div>
+  <div id="baron" class="modal" hidden>
+    <section class="modal-card create-dialog baron-dialog" role="dialog" aria-modal="true" aria-labelledby="baron-title">
+      <button type="button" id="baron-close" class="chip modal-close" aria-label="Закрыть">×</button>
+      <h2 id="baron-title">Дукатный киоск</h2>
+      <ol class="baron-steps" aria-label="Этапы">
+        <li data-baron-step="settings">Настройка</li>
+        <li data-baron-step="items">Предметы</li>
+        <li data-baron-step="sale">Продажа</li>
+        <li data-baron-step="result">Итог</li>
+      </ol>
+
+      <section id="baron-screen-settings" class="baron-screen" data-baron-screen="settings">
+        <button type="button" id="baron-separate" class="switch" aria-pressed="false">
+          <span class="switch-label">Раздельная оценка</span>
+          <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+        </button>
+        <p class="hint">При раздельной оценке для каждой дукатности задаётся свой минимальный ценник.</p>
+        <div id="baron-combined-settings" class="baron-settings-grid create-numbers">
+          <label>Фильтр «дук/пл»<input id="baron-ratio" type="number" min="0" step="0.01" inputmode="decimal"></label>
+          <label>Минимальная цена, п.<input id="baron-min-price" type="number" min="1" step="1" inputmode="numeric"></label>
+        </div>
+        <div id="baron-split-settings" class="baron-settings-grid create-numbers" hidden>
+          <label>Минимум для 15 дукатов, п.<input data-baron-bucket="15" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>Минимум для 25 дукатов, п.<input data-baron-bucket="25" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>Минимум для 45 дукатов, п.<input data-baron-bucket="45" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>Минимум для 65 дукатов, п.<input data-baron-bucket="65" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>Минимум для 100 дукатов, п.<input data-baron-bucket="100" type="number" min="1" step="1" inputmode="numeric"></label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="baron-settings-next" class="refresh">Далее</button>
+        </div>
+      </section>
+
+      <section id="baron-screen-items" class="baron-screen" data-baron-screen="items" hidden>
+        <div class="baron-item-entry">
+          <label class="create-field" for="baron-item-input">Прайм-часть
+            <span class="autocomplete">
+              <input id="baron-item-input" autocomplete="off" placeholder="Начните вводить название">
+              <span id="baron-item-matches" class="autocomplete-list" hidden></span>
+            </span>
+          </label>
+        </div>
+        <ul id="baron-item-list" class="baron-list"></ul>
+        <p id="baron-items-empty" class="hint">Добавьте хотя бы одну прайм-часть.</p>
+        <div class="modal-actions">
+          <button type="button" id="baron-items-back" class="chip">Назад</button>
+          <button type="button" id="baron-items-next" class="refresh" disabled>Далее</button>
+        </div>
+      </section>
+
+      <section id="baron-screen-sale" class="baron-screen" data-baron-screen="sale" hidden>
+        <p class="hint">Эти предметы прошли фильтры. Снимите отметку с тех, которые выставлять не нужно.</p>
+        <ul id="baron-sale-list" class="baron-list"></ul>
+        <p id="baron-sale-empty" class="hint" hidden>По заданным фильтрам ничего не подошло. Можно сразу перейти к итоговой шпаргалке.</p>
+        <div class="baron-sale-options">
+          <label class="baron-strategy">Стратегия
+            <select id="baron-strategy" class="strategy">
+              <option value="balanced">Сбалансированная</option>
+              <option value="lightning">Молниеносная</option>
+              <option value="fast">Быстрая</option>
+            </select>
+          </label>
+          <label class="baron-strategy">Группа
+            <select id="baron-group" class="strategy"><option value="">Вне групп</option></select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="baron-sale-back" class="chip">Назад</button>
+          <button type="button" id="baron-publish" class="refresh">Выставить на продажу</button>
+        </div>
+      </section>
+
+      <section id="baron-screen-result" class="baron-screen" data-baron-screen="result" hidden>
+        <p id="baron-publish-status" class="hint"></p>
+        <div class="baron-results-scroll">
+          <h3>Сдать в дукатном киоске</h3>
+          <ul id="baron-result-list" class="baron-list"></ul>
+          <p id="baron-result-empty" class="hint" hidden>Предметов для дукатного киоска нет.</p>
+          <h3>Выставлено на продажу</h3>
+          <ul id="baron-created-list" class="baron-list"></ul>
+          <p id="baron-created-empty" class="hint" hidden>Пока ничего не выставлено.</p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="baron-restart" class="chip">Новая оценка</button>
+          <button type="button" id="baron-done" class="refresh">Готово</button>
+        </div>
+      </section>
+      <p id="baron-error" class="error" hidden></p>
+    </section>
+  </div>
   <div id="edit" class="modal" hidden>
     <form class="modal-card edit-card" id="edit-form">
       <h2 id="edit-name"></h2>
@@ -127,5 +220,6 @@
   </div>
   <script src="/shell.js"></script>
   <script src="/trade.js"></script>
+  <script src="/baron.js"></script>
 </body>
 </html>

@@ -12,6 +12,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ducats import board, refresh
+from baron import BaronBook
 from flip import FlipScanner
 from inbox import Inbox
 from market import MarketAuthError, MarketClient, MarketError, MarketWsSession, set_auth_error_handler, set_lane, SCHEDULER
@@ -62,6 +63,7 @@ FILES = {
     "/shell.js": ("src/web/shell.js", "text/javascript; charset=utf-8"),
     "/flip.js": ("src/web/flip.js", "text/javascript; charset=utf-8"),
     "/trade.js": ("src/web/trade.js", "text/javascript; charset=utf-8"),
+    "/baron.js": ("src/web/baron.js", "text/javascript; charset=utf-8"),
     "/rivens.js": ("src/web/rivens.js", "text/javascript; charset=utf-8"),
     "/vosfor.js": ("src/web/vosfor.js", "text/javascript; charset=utf-8"),
     "/style.css": ("src/web/style.css", "text/css; charset=utf-8"),
@@ -99,6 +101,7 @@ scanner = OrderScanner(scan_client, store, inbox)
 sessions = Sessions(store)
 flip = FlipScanner(flip_client, store, inbox, scanner)
 trade = TradeBook(trade_client, store, inbox, scanner, sessions)
+baron = BaronBook(trade_client, store, inbox, trade)
 rivens = RivenBook(client, inbox, archive=RivenArchive())
 vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
@@ -122,6 +125,7 @@ set_auth_error_handler(_expire_market_token)
 def _request_lane(path: str) -> str:
     for prefix, lane in (
         ("/api/trade", "trade"),
+        ("/api/baron", "trade"),
         ("/api/rivens", "rivens"),
         ("/api/flip", "flip"),
         ("/api/vosfor", "vosfor"),
@@ -241,10 +245,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"items": inbox.list()})
             return
         if path == "/api/tasks":
-            if not self._user():
+            user = self._user()
+            if not user:
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
-            self._send_json({"items": rivens.tasks()})
+            self._send_json({"items": baron.tasks(user["name"]) + rivens.tasks()})
             return
         if path == "/api/board":
             self._send_json(view())
@@ -266,6 +271,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(trade.item_options())
+            return
+        if path in ("/api/baron/settings", "/api/baron/items", "/api/baron/analysis", "/api/baron/result"):
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            if path == "/api/baron/settings":
+                payload = baron.settings(user["name"])
+            elif path == "/api/baron/items":
+                payload = baron.items()
+            elif path == "/api/baron/analysis":
+                payload = baron.analysis(user["name"])
+            else:
+                payload = baron.result(user["name"])
+            self._send_json(payload)
             return
         if path == "/api/controls":
             self._send_json(self._controls())
@@ -516,6 +536,19 @@ class Handler(BaseHTTPRequestHandler):
                     bool(payload.get("accept")),
                 )
             )
+            return
+        if path in ("/api/baron/settings", "/api/baron/analyze", "/api/baron/publish"):
+            user = self._user()
+            if not user:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            if path == "/api/baron/settings":
+                result = baron.save_settings(user["name"], payload)
+            elif path == "/api/baron/analyze":
+                result = baron.analyze(user["name"], str(payload.get("itemId") or ""))
+            else:
+                result = baron.publish(user["name"], payload)
+            self._send_json(result)
             return
         if path == "/api/trade/create":
             if not self._user():

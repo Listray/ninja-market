@@ -1520,7 +1520,6 @@ class TradeBook:
             if not have:
                 # Портфель ещё не загружен (вход/перезапуск) — тянем в фоне,
                 # не блокируя HTTP-запросы.
-                SCHEDULER.focus({"trade"}, seconds=5.0)
                 try:
                     self._load(token, False)
                 except MarketError as exc:
@@ -1528,12 +1527,6 @@ class TradeBook:
                         self._error = str(exc)
                 continue
             held = self._store.held_orders()
-            # Фокус — только когда у портфеля есть работа прямо сейчас
-            # (есть укрытые ордера, которым пришло время). Иначе эксклюзив
-            # полосы trade во время 45-секундных ожиданий душит остальные модули.
-            # Горизонт короткий: цикл перезаряжает фокус каждые ~1.5 с.
-            if held and (self._due(held, "presence") or self._due(held, "price")):
-                SCHEDULER.focus({"trade"}, seconds=5.0)
             if not enabled and not watching and not held:
                 continue
             online = bool(self._ensure_status(token))

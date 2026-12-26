@@ -326,7 +326,7 @@ function renderTasks() {
     button.dataset.taskId = task.id;
     button.className = task.status === "done" ? "note is-read" : "note";
     const title = document.createElement("strong");
-    title.textContent = task.kind === "roll-helper" ? "Сбор цен статов" : "Оценка разлома";
+    title.textContent = task.kind === "baron" ? "Дукатный киоск" : task.kind === "roll-helper" ? "Сбор цен статов" : "Оценка разлома";
     const body = document.createElement("span");
     const label = task.origin?.label || task.origin?.weaponName || task.weapon || "Фоновая задача";
     const status = statusNames[task.status] || task.status;
@@ -343,11 +343,13 @@ tasksListEl.addEventListener("click", (event) => {
 });
 
 function openTaskLocation(id) {
-  const target = new URL(`/rivens?task=${encodeURIComponent(id)}`, location.origin);
+  const task = taskItems.find((item) => String(item.id) === String(id));
+  const isBaron = task?.kind === "baron";
+  const target = new URL(isBaron ? "/trade?baron=result" : `/rivens?task=${encodeURIComponent(id)}`, location.origin);
   setPanelOpen(tasksEl, false);
   if (target.pathname === location.pathname) {
     history.pushState({}, "", target.href);
-    window.dispatchEvent(new CustomEvent("ninja:task", { detail: id }));
+    window.dispatchEvent(new CustomEvent(isBaron ? "ninja:baron" : "ninja:task", { detail: id }));
   } else {
     location.href = target.href;
   }
@@ -481,9 +483,10 @@ async function openItem(id) {
   if (item.href) {
     const target = new URL(item.href, location.origin);
     const task = target.searchParams.get("task");
-    if (task && target.origin === location.origin && target.pathname === location.pathname) {
+    const baron = target.searchParams.has("baron");
+    if (target.origin === location.origin && target.pathname === location.pathname && (task || baron)) {
       history.pushState({}, "", target.href);
-      window.dispatchEvent(new CustomEvent("ninja:task", { detail: task }));
+      window.dispatchEvent(new CustomEvent(baron ? "ninja:baron" : "ninja:task", { detail: task }));
     } else {
       location.href = item.href;
     }

@@ -202,10 +202,14 @@ class HostScheduler:
         self._focus_until = 0.0
 
     def focus(self, lanes: set[str], seconds: float = 120.0) -> None:
-        """На время прогрева отдаёт бюджет только этим полосам (и интерактиву)."""
+        """Объединяет одновременные приоритеты и не сокращает активный прогрев."""
         with self._cond:
-            self._focus = set(lanes)
-            self._focus_until = time.monotonic() + seconds
+            now = time.monotonic()
+            if self._focus_active() and self._focus is not None:
+                self._focus.update(lanes)
+            else:
+                self._focus = set(lanes)
+            self._focus_until = max(self._focus_until, now + seconds)
 
     def clear_focus(self) -> None:
         """Снять фокус досрочно: прогрев окончен, делим бюджет по весам."""

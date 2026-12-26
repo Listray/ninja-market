@@ -58,9 +58,12 @@ const newPin = document.querySelector("#new-pin");
 const newLinkLabel = document.querySelector("#new-link-label");
 const newLink = document.querySelector("#new-link");
 const newOrderError = document.querySelector("#new-order-error");
+const baronOpenEl = document.querySelector("#baron-open");
+const baronModalEl = document.querySelector("#baron");
 const countFormat = new Intl.NumberFormat("ru-RU");
 const FOLD_KEY = "nm-portfolio-folded";
 const NAME_LANG_KEY = "nm-name-lang";
+const NEW_ORDER_DEFAULTS_KEY = "nm-portfolio-new-order-defaults";
 
 paintSkeletonRows(rowsEl, 8, 6);
 
@@ -138,6 +141,7 @@ const state = {
 
 let createItemsPromise = null;
 let newOrderMotion = null;
+let newItemActiveMatch = -1;
 
 const folded = new Set(readFolded());
 
@@ -219,7 +223,7 @@ function confirmEditLink() {
 
 function busy() {
   const el = document.activeElement;
-  return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden || !newOrderModal.hidden);
+  return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden || !newOrderModal.hidden || !baronModalEl.hidden);
 }
 
 editCancel.addEventListener("click", () => closeEdit());
@@ -266,6 +270,21 @@ newItemEl.addEventListener("input", () => {
   showNewItemMatches();
 });
 newItemEl.addEventListener("focus", showNewItemMatches);
+newItemEl.addEventListener("keydown", (event) => {
+  const count = newItemList.children.length;
+  if (!newItemList.hidden && count && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    newItemActiveMatch = event.key === "ArrowDown"
+      ? (newItemActiveMatch + 1) % count
+      : newItemActiveMatch <= 0 ? count - 1 : newItemActiveMatch - 1;
+    paintNewItemActiveMatch();
+    return;
+  }
+  if (event.key === "Enter" && !newItemList.hidden && newItemActiveMatch >= 0) {
+    event.preventDefault();
+    newItemList.children[newItemActiveMatch].click();
+  }
+});
 document.addEventListener("click", (event) => {
   if (event.target !== newItemEl && !newItemList.contains(event.target)) newItemList.hidden = true;
 });
@@ -282,6 +301,7 @@ function newItemName(item) {
 }
 
 function showNewItemMatches() {
+  newItemActiveMatch = -1;
   newItemList.replaceChildren();
   const text = newItemEl.value.trim().toLocaleLowerCase("ru");
   if (!text || !state.createItems) {
@@ -311,6 +331,13 @@ function showNewItemMatches() {
     newItemList.appendChild(button);
   }
   newItemList.hidden = matches.length === 0;
+}
+
+function paintNewItemActiveMatch() {
+  for (const [index, button] of [...newItemList.children].entries()) {
+    button.classList.toggle("is-active", index === newItemActiveMatch);
+    if (index === newItemActiveMatch) button.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function paintNewItemFields() {
@@ -370,6 +397,19 @@ function fillNewGroups() {
   walk("", 0);
 }
 
+function readNewOrderDefaults() {
+  const fallback = { strategy: "manual", groupId: "" };
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(NEW_ORDER_DEFAULTS_KEY) || "null");
+    if (!stored || !STRATEGIES.some(([value]) => value === stored.strategy) || typeof stored.groupId !== "string") {
+      return fallback;
+    }
+    return { strategy: stored.strategy, groupId: stored.groupId };
+  } catch {
+    return fallback;
+  }
+}
+
 async function loadNewItems() {
   if (state.createItems) return state.createItems;
   if (!createItemsPromise) {
@@ -398,9 +438,11 @@ async function openNewOrder() {
   newItemEl.dataset.itemId = "";
   newItemEl.disabled = true;
   newItemEl.placeholder = "Загрузка каталога…";
-  newStrategyEl.value = "manual";
+  const defaults = readNewOrderDefaults();
+  newStrategyEl.value = defaults.strategy;
   updateNewStrategy();
   fillNewGroups();
+  newGroupIdEl.value = defaults.groupId;
   paintNewItemFields();
   showNewOrderError("");
   animateNewOrder(true);
@@ -523,9 +565,12 @@ async function createOrder(event) {
       showNewOrderError(payload.error);
       return;
     }
+    try {
+      sessionStorage.setItem(NEW_ORDER_DEFAULTS_KEY, JSON.stringify({ strategy, groupId: body.groupId }));
+    } catch {}
     state.creating = false;
     closeNewOrder();
-    reveal(newGroupIdEl.value, payload.groups || []);
+    reveal(body.groupId, payload.groups || []);
     render(true);
   } catch {
     showNewOrderError("Не удалось связаться с сервером. Проверьте ордер на маркете перед повторной попыткой.");
@@ -664,6 +709,7 @@ function render(force) {
   gateEl.hidden = user;
   newGroupEl.disabled = !user;
   newOrderEl.disabled = !user;
+  baronOpenEl.disabled = !user;
   const board = state.board;
   errorEl.hidden = !board?.error;
   errorEl.textContent = board?.error || "";

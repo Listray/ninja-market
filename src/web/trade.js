@@ -25,6 +25,7 @@ const editPinLabel = document.querySelector("#edit-pin-label");
 const editPin = document.querySelector("#edit-pin");
 const editLinkLabel = document.querySelector("#edit-link-label");
 const editLink = document.querySelector("#edit-link");
+const editVisibility = document.querySelector("#edit-visibility");
 const editSubmit = document.querySelector("#edit-submit");
 const editRankLabel = document.querySelector("#edit-rank-label");
 const editRank = document.querySelector("#edit-rank");
@@ -229,6 +230,24 @@ function busy() {
 editCancel.addEventListener("click", () => closeEdit());
 editDelete.addEventListener("click", () => {
   if (state.editing) postAction("/api/trade/delete", state.editing, true);
+});
+editVisibility.addEventListener("click", () => {
+  if (!state.editing) return;
+  const orderId = state.editing;
+  if (editVisibility.dataset.visible !== "1") {
+    closeEdit();
+    setOrderVisibility(orderId, true);
+    return;
+  }
+  ask(
+    "Ордер будет деактивирован. Вы сможете активировать его повторно с помощью редактирования.",
+    () => {
+      closeEdit();
+      setOrderVisibility(orderId, false);
+    },
+    null,
+    "Скрыть",
+  );
 });
 editForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -1199,9 +1218,9 @@ function renderRow(row, depth, edge) {
     const hidden = document.createElement("span");
     hidden.className = "rank";
     hidden.textContent = row.held === "price"
-      ? "скрыт, ждёт цену"
+      ? "отложен, ждёт цену"
       : row.held === "presence"
-        ? "скрыт, ждёт сеть"
+        ? "отложен"
         : "скрыт";
     wrap.appendChild(hidden);
   }
@@ -1282,6 +1301,20 @@ async function postAction(url, id, closeEditor) {
   render(true);
 }
 
+async function setOrderVisibility(orderId, visible) {
+  try {
+    const payload = await post("/api/trade/visibility", { id: orderId, visible });
+    if (!payload) return;
+    state.board = payload;
+  } catch {
+    state.board = {
+      ...(state.board || {}),
+      error: "Не удалось связаться с сервером. Проверьте состояние ордера на маркете.",
+    };
+  }
+  render(true);
+}
+
 function openEdit(row) {
   state.editing = row.id;
   state.editChanges = { market: false, pin: false, link: false };
@@ -1298,6 +1331,8 @@ function openEdit(row) {
   editLink.checked = Boolean(row.linkId);
   editLink.dataset.linked = row.linkId ? "1" : "0";
   editLinkLabel.hidden = !(row.linkId || (row.mod && row.rank === 0 && row.maxRank > 0));
+  editVisibility.dataset.visible = row.visible ? "1" : "0";
+  editVisibility.textContent = row.visible ? "Скрыть ордер" : "Показать ордер";
   editDelete.textContent = "Удалить ордер";
   editSubmit.textContent = "Применить изменения";
   const ranked = Number.isInteger(row.rank) && Number.isInteger(row.maxRank);

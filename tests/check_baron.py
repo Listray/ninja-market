@@ -125,6 +125,16 @@ with patch("catalog.items", return_value=catalog_rows):
     assert not jobs["ducats"]["sell"]
     print("4. Синхронная оценка сразу возвращает готовый вердикт — ок")
 
+    group_saved = book.save_settings("token-a", {**settings, "groupId": publish_group_id})
+    assert not group_saved.get("error"), group_saved
+    assert book.analysis("token-a")["jobs"] == [response["job"] for response in responses]
+    filters_saved = book.save_settings("token-a", {**settings, "minPrice": 19, "groupId": publish_group_id})
+    assert not filters_saved.get("error"), filters_saved
+    assert book.analysis("token-a")["jobs"] == []
+    responses = [book.analyze("token-a", item_id) for item_id in ("sell", "failed", "unchecked", "ducats")]
+    assert all(response["job"]["status"] == "done" and response["job"]["threshold"] == 19 for response in responses)
+    print("4.1. Смена группы сохраняет список, смена фильтра запускает переоценку — ок")
+
     published = book.publish("token-a", {
         "strategy": "balanced",
         "groupId": publish_group_id,

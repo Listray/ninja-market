@@ -22,6 +22,7 @@ class FakeMarket:
         self.created = []
         self.updated = []
         self.deleted = []
+        self.bulk_visibility = []
         self.next_id = 1
         self.fail_create_at = 0
 
@@ -52,6 +53,11 @@ class FakeMarket:
         self.updated.append((order_id, dict(body)))
         order = next(order for order in self.mine if order["id"] == order_id)
         order.update(body)
+
+    def set_orders_visible(self, token, visible):
+        self.bulk_visibility.append(visible)
+        for order in self.mine:
+            order["visible"] = visible
 
     def create_order(self, token, body):
         if self.fail_create_at and len(self.created) + 1 == self.fail_create_at:
@@ -267,3 +273,79 @@ assert not result.get("error"), result.get("error")
 assert len(client.deleted) == deleted_count, client.deleted
 assert store.trade_pins() and all(not body["linkId"] for body in store.trade_pins().values()), store.trade_pins()
 print("13. Завершённые закрепы отвязываются без удаления ордеров с маркета — ок")
+
+
+manual_sell = order("manual-sell")
+auto_sell = order("auto-sell")
+external_hidden = order("external-hidden")
+external_hidden["visible"] = False
+manual_hidden = order("manual-hidden")
+manual_hidden["visible"] = False
+process_hidden = order("process-hidden")
+process_hidden["visible"] = False
+buy_visible = order("buy-visible")
+buy_visible["type"] = "buy"
+buy_hidden = order("buy-hidden")
+buy_hidden["type"] = "buy"
+buy_hidden["visible"] = False
+book, client, store = make_book([
+    manual_sell,
+    auto_sell,
+    external_hidden,
+    manual_hidden,
+    process_hidden,
+    buy_visible,
+    buy_hidden,
+], "online-visibility")
+store.save_trade_strategy("auto-sell", "fast")
+store.hold_order("manual-hidden", "manual")
+store.hold_order("process-hidden", "presence")
+store.hold_order("buy-hidden", "presence")
+assert book.hold_for_online("token") == 2
+current = {row["id"]: row for row in client.mine}
+assert current["manual-sell"]["visible"] is False
+assert current["auto-sell"]["visible"] is False
+assert current["buy-visible"]["visible"] is True
+assert current["buy-hidden"]["visible"] is False
+assert not client.bulk_visibility
+assert {order_id for order_id, _body in client.updated} == {"manual-sell", "auto-sell"}
+assert store.hold_reason("manual-sell") == "presence"
+assert store.hold_reason("auto-sell") == "price"
+assert store.hold_reason("external-hidden") == ""
+assert store.hold_reason("manual-hidden") == "manual"
+book._release_presence("token", "manual-sell")
+book._release_presence("token", "process-hidden")
+book._release_presence("token", "buy-hidden")
+current = {row["id"]: row for row in client.mine}
+assert current["manual-sell"]["visible"] is True
+assert current["process-hidden"]["visible"] is True
+assert current["buy-hidden"]["visible"] is False
+assert not any(order_id.startswith("buy-") for order_id, _body in client.updated)
+print("14. Выход онлайн откладывает и восстанавливает только отмеченные продажи — ок")
+
+
+book, client, store = make_book([order("user-hidden")], "manual-visibility")
+result = book.set_visibility("user-hidden", False)
+assert not result.get("error"), result.get("error")
+assert result["rows"][0]["held"] == "manual" and result["rows"][0]["status"] == "скрыт"
+assert Store(root / "manual-visibility.db").hold_reason("user-hidden") == "manual"
+book.cancel_reprice()
+assert store.hold_reason("user-hidden") == "manual"
+updated_count = len(client.updated)
+assert book.hold_for_online("token") == 0
+assert len(client.updated) == updated_count
+result = book.set_visibility("user-hidden", True)
+assert not result.get("error"), result.get("error")
+assert result["rows"][0]["visible"] is True and store.hold_reason("user-hidden") == ""
+print("15. Ручное скрытие сохраняется и явно снимается через редактор — ок")
+
+
+bulk_hidden = order("bulk-hidden")
+bulk_hidden["visible"] = False
+book, client, store = make_book([order("bulk-visible"), bulk_hidden], "bulk-visibility")
+assert book.hold_for_online("token") == 1
+assert client.bulk_visibility == [False]
+assert not client.updated
+assert store.hold_reason("bulk-visible") == "presence"
+assert store.hold_reason("bulk-hidden") == ""
+print("16. Пакетное скрытие помечает только исходно видимые продажи — ок")

@@ -443,8 +443,12 @@ class TradeBook:
         self._wake.set()
 
     def cancel_reprice(self) -> None:
-        """Уход в невидимость/офлайн: переоценку отменяем, ордера остаются скрытыми."""
-        held = self._store.held_orders()
+        """Уход в невидимость/офлайн: отменяем только процессные удержания."""
+        held = {
+            order_id: reason
+            for order_id, reason in self._store.held_orders().items()
+            if reason in ("price", "presence")
+        }
         if not held:
             with self._lock:
                 self._reprice_total = 0
@@ -549,32 +553,27 @@ class TradeBook:
                     print(f"Портфель: выход в сеть не удался: {error}", flush=True)
 
     def hold_for_online(self, token: str) -> int:
-        """Перед выходом из офлайна прячем видимые ордера. Цену потом подтвердим.
+        """Перед выходом из офлайна откладываем видимые ордера продажи.
 
-        Сначала пробуем пакетно одним запросом (PATCH /v2/orders/group/all);
-        если маркет его не принял — скрываем по одному параллельно
-        (планировщик сам ограничивает частоту и потолок in-flight).
+        Пакетный запрос безопасен только для профиля без покупок: иначе
+        скрываем продажи по одному. Уже скрытые без нашей пометки не трогаем.
         """
         mine = self._client.my_orders(token)
         strategies = self._store.trade_strategies()
         with self._lock:
             self._mine = mine
-        # Сироты: скрыты на маркете, но не на учёте — прошлая процедура была
-        # прервана (уход в офлайн посреди переоценки). Берём их в работу,
-        # иначе они останутся скрытыми навсегда.
-        orphans = [
+        visible = [
             order
             for order in mine
-            if order.get("visible") is False and not self._store.hold_reason(order["id"])
+            if order.get("type") == "sell" and order.get("visible") is not False
         ]
-        for order in orphans:
-            reason = "price" if _priced(order, strategies) else "presence"
-            self._note_concealed(order, reason)
-        if orphans:
-            print(f"Портфель: подобрано скрытых без учёта {len(orphans)}", flush=True)
-        visible = [order for order in mine if order.get("visible") is not False]
         with self._lock:
-            held_before = len(self._store.held_orders())
+            held_before = sum(
+                1
+                for order in mine
+                if order.get("type") == "sell"
+                and self._store.hold_reason(order["id"]) in ("price", "presence")
+            )
             if self._reprice_done > 0:
                 # Переоценка уже идёт (повторный выход в сеть посреди неё):
                 # прогресс не сбрасываем, только расширяем план.
@@ -586,7 +585,8 @@ class TradeBook:
             self._reprice_finished = False
         started = time.monotonic()
         bulk = False
-        if visible:
+        has_buys = any(order.get("type") == "buy" for order in mine)
+        if visible and not has_buys:
             try:
                 self._client.set_orders_visible(token, False)
                 bulk = True
@@ -597,7 +597,7 @@ class TradeBook:
                 order["visible"] = False
                 reason = "price" if _priced(order, strategies) else "presence"
                 self._note_concealed(order, reason)
-            print(f"Портфель: перед сетью скрыто {len(visible)} (пакетно)", flush=True)
+            print(f"Портфель: перед сетью отложено {len(visible)} (пакетно)", flush=True)
         else:
             def hide(order: dict) -> None:
                 reason = "price" if _priced(order, strategies) else "presence"
@@ -606,7 +606,7 @@ class TradeBook:
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="hide") as pool:
                 list(pool.map(hide, visible))
             if visible:
-                print(f"Портфель: перед сетью скрыто {len(visible)} (по одному)", flush=True)
+                print(f"Портфель: перед сетью отложено {len(visible)} (по одному)", flush=True)
         print(f"Портфель: скрытие перед сетью заняло {time.monotonic() - started:.1f} с", flush=True)
         self._wake.set()
         return len(visible)
@@ -1164,6 +1164,33 @@ class TradeBook:
                 self._error = str(exc)
         return self.snapshot()
 
+    def set_visibility(self, order_id: str, visible: bool) -> dict:
+        with self._lock:
+            token = self._token
+            order = dict(self._find(order_id) or {})
+        if not token:
+            return self._fail("Нужен вход")
+        if not order or order.get("type") != "sell":
+            return self._fail("Ордер не найден")
+        try:
+            if visible:
+                self._show(token, order, None)
+            else:
+                self._conceal(token, order, "manual")
+                with self._lock:
+                    if order_id in self._queue:
+                        self._queue.remove(order_id)
+            self._sync_pins()
+            with self._lock:
+                self._error = None
+                if visible:
+                    self._results.pop(order_id, None)
+            self._wake.set()
+        except MarketError as exc:
+            with self._lock:
+                self._error = str(exc)
+        return self.snapshot()
+
     def repeat_order(self, order_id: str, price: object, quantity: object, strategy: object) -> dict:
         with self._lock:
             token = self._token
@@ -1428,10 +1455,14 @@ class TradeBook:
                 group_id = membership.get(order["id"], "")
                 reason = held.get(order["id"], "")
                 status = result.get("status") or ""
-                if not status and reason == "price":
-                    status = "скрыт, ждёт цену"
+                if reason == "manual":
+                    status = "скрыт"
+                elif not status and reason == "price":
+                    status = "отложен, ждёт цену"
                 elif not status and reason == "presence":
-                    status = "скрыт до выхода в сеть"
+                    status = "отложен до выхода в сеть"
+                elif not status and order.get("visible") is False:
+                    status = "скрыт"
                 rows.append(
                     {
                         "id": order["id"],
@@ -1542,7 +1573,11 @@ class TradeBook:
                     with self._lock:
                         self._error = str(exc)
                 continue
-            held = self._store.held_orders()
+            held = {
+                order_id: reason
+                for order_id, reason in self._store.held_orders().items()
+                if reason in ("price", "presence")
+            }
             if not enabled and not watching and not held:
                 continue
             online = bool(self._ensure_status(token))
@@ -1618,7 +1653,8 @@ class TradeBook:
                 self._checking = None
             return
         try:
-            if order.get("type") == "sell" and self._store.hold_reason(order["id"]) != "price":
+            reason = self._store.hold_reason(order["id"])
+            if order.get("type") == "sell" and reason not in ("price", "manual"):
                 self._price(token, order, True, floor, reveal=False)
         finally:
             with self._lock:
@@ -1634,7 +1670,11 @@ class TradeBook:
     def _reprice_tick(self, label: str, started: float) -> None:
         """Учёт попытки переоценки + лог длительности + итог по завершении."""
         took = time.monotonic() - started
-        left = len(self._store.held_orders())
+        left = sum(
+            1
+            for reason in self._store.held_orders().values()
+            if reason in ("price", "presence")
+        )
         with self._lock:
             self._reprice_done += 1
             done = self._reprice_done
@@ -1652,6 +1692,11 @@ class TradeBook:
         order = self._copy(token, order_id)
         if order is None:
             self._store.release_order(order_id)
+            self._wake.set()
+            return
+        if order.get("type") != "sell":
+            self._store.release_order(order_id)
+            self._reprice_tick(self._label(order), started)
             self._wake.set()
             return
         self._show(token, order, None)
@@ -1693,6 +1738,12 @@ class TradeBook:
             self._user_id = str(self._client.me(token)["id"])
         mine = self._client.my_orders(token)
         strategies = self._store.trade_strategies()
+        held = self._store.held_orders()
+        for order in mine:
+            order_id = str(order.get("id") or "")
+            if order.get("visible") is not False and held.get(order_id) == "manual":
+                self._store.release_order(order_id)
+                held.pop(order_id, None)
         item_ids = {str(order["itemId"]) for order in mine if order.get("itemId")}
         for body in self._store.trade_pins().values():
             order = body.get("order") or {}
@@ -1710,6 +1761,7 @@ class TradeBook:
                     for order in mine
                     if order.get("type") == "sell"
                     and strategies.get(order["id"], "manual") != "manual"
+                    and order["id"] not in held
                     and order["id"] not in self._queue
                 ]
             else:
@@ -1758,9 +1810,9 @@ class TradeBook:
                 with self._lock:
                     self._held_next[order["id"]] = time.monotonic() + 45
                 if result["frozen"]:
-                    result["status"] = "скрыт: замер"
-                elif "скрыт" not in result["status"]:
-                    result["status"] = f"{result['status']}, скрыт"
+                    result["status"] = "отложен: замер"
+                elif "отложен" not in result["status"]:
+                    result["status"] = f"{result['status']}, отложен"
             elif action == "set" and isinstance(target, int):
                 changed = target != current
                 self._show(token, order, target if changed else None)
@@ -1826,12 +1878,17 @@ class TradeBook:
         self._remember(order)
         with self._lock:
             self._held_next.pop(order["id"], None)
+            status = "скрыт"
+            if reason == "price":
+                status = "отложен, ждёт цену"
+            elif reason == "presence":
+                status = "отложен до выхода в сеть"
             self._results[order["id"]] = {
                 "volume": "",
                 "frozen": False,
                 "hold": False,
                 "target": None,
-                "status": "скрыт, ждёт цену" if reason == "price" else "скрыт до выхода в сеть",
+                "status": status,
             }
 
     def _conceal_id(self, token: str, order_id: str, reason: str) -> None:

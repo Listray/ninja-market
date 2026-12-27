@@ -571,6 +571,17 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
             return
+        if path == "/api/trade/visibility":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json(
+                trade.set_visibility(
+                    str(payload.get("id") or ""),
+                    bool(payload.get("visible")),
+                )
+            )
+            return
         if path == "/api/trade/pin":
             if not self._user():
                 self._send_json({"error": "Нужен вход"}, status=401)

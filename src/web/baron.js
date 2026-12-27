@@ -32,6 +32,7 @@ const baronState = {
   screen: "settings",
   separate: false,
   groupId: "",
+  appliedSettings: null,
   items: [],
   catalog: null,
   catalogPromise: null,
@@ -98,6 +99,7 @@ function baronShowScreen(name) {
 }
 
 function baronFillSettings(settings) {
+  baronState.appliedSettings = { ...settings, minPrices: { ...settings.minPrices } };
   baronState.separate = settings.separate;
   baronState.groupId = settings.groupId || "";
   baronRatio.value = String(settings.ratio);
@@ -145,6 +147,11 @@ async function baronLoadSettings() {
 async function baronOpen(restore = false) {
   baronModal.hidden = false;
   baronState.task = null;
+  if (!restore) {
+    baronState.items = [];
+    baronState.selectedItemId = "";
+    baronItemInput.value = "";
+  }
   if (restore) {
     try {
       const payload = await baronApi("/api/baron/result");
@@ -172,6 +179,24 @@ function baronClose() {
   }
 }
 
+function baronFiltersChanged(settings) {
+  const current = baronState.appliedSettings;
+  if (!current) return true;
+  return current.separate !== settings.separate
+    || current.ratio !== settings.ratio
+    || current.minPrice !== settings.minPrice
+    || Object.keys(settings.minPrices).some((key) => current.minPrices[key] !== settings.minPrices[key]);
+}
+
+async function baronAnalyzeItems() {
+  for (const entry of baronState.items) entry.job = null;
+  baronRenderItems();
+  await Promise.all(baronState.items.map(async (entry) => {
+    const payload = await baronApi("/api/baron/analyze", { itemId: entry.item.id });
+    entry.job = payload.job;
+  }));
+}
+
 async function baronSaveAndContinue() {
   let settings;
   try {
@@ -182,10 +207,10 @@ async function baronSaveAndContinue() {
   }
   baronSettingsNext.disabled = true;
   try {
+    const filtersChanged = baronFiltersChanged(settings);
     await baronApi("/api/baron/settings", settings);
-    baronState.items = [];
-    baronState.selectedItemId = "";
-    baronItemInput.value = "";
+    baronState.appliedSettings = { ...settings, minPrices: { ...settings.minPrices } };
+    if (filtersChanged || baronState.items.some((entry) => !entry.job)) await baronAnalyzeItems();
     baronStrategy.value = "balanced";
     baronRenderItems();
     baronShowScreen("items");

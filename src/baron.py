@@ -176,9 +176,12 @@ class BaronBook:
         except ValueError as exc:
             return {"error": str(exc)}
         profile = self._profile(profile_name)
+        current = self.settings(profile_name)
+        filters_changed = any(current[key] != settings[key] for key in ("separate", "ratio", "minPrice", "minPrices"))
         self._store.meta_set(f"baron_settings_{profile}", json.dumps(settings, ensure_ascii=False))
-        with self._lock:
-            self._jobs = {key: job for key, job in self._jobs.items() if key[0] != profile}
+        if filters_changed:
+            with self._lock:
+                self._jobs = {key: job for key, job in self._jobs.items() if key[0] != profile}
         return settings
 
     def _prime_items(self) -> list[dict]:

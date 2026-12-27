@@ -425,6 +425,7 @@ h1 {
   width: min(100%, 1100px);
 }
 
+.portfolio th { position: static; }
 .portfolio th:nth-child(2) { width: 120px; }
 .portfolio th:nth-child(3) { width: 76px; }
 .portfolio th:nth-child(4) { width: 122px; }
@@ -1526,6 +1527,7 @@ th.actions, td.actions { text-align: left; width: 1%; padding-left: 4px; padding
   font-size: 14px;
 }
 .edit-card .check-line input { width: auto; padding: 0; border: 0; background: transparent; }
+.edit-card .edit-visibility { align-self: flex-start; }
 .edit-card select {
   background: var(--chip);
   border: 1px solid var(--line);
@@ -1740,6 +1742,12 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   padding: 2px 6px 2px 14px;
 }
 
+.trade-panel {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--bg);
+}
 .trade-panel .controls { display: grid; grid-template-columns: 1fr auto 1fr; }
 .trade-new { grid-column: 1; grid-row: 1; justify-self: start; white-space: nowrap; }
 .trade-panel .field-group { grid-column: 2; grid-row: 1; }

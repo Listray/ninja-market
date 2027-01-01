@@ -124,10 +124,15 @@
             </div>
             <span id="buy-variant" class="buy-variant" hidden></span>
           </div>
-          <button type="button" id="buy-copy" class="refresh is-tonal buy-action" disabled>
-            <img class="tradable-icon" src="/marks/tradable.png" alt="" aria-hidden="true">
-            <span>Купить</span>
-          </button>
+          <div class="buy-actions">
+            <button type="button" id="buy-copy" class="refresh is-tonal buy-action" disabled>
+              <img class="tradable-icon" src="/marks/tradable.png" alt="" aria-hidden="true">
+              <span>Купить</span>
+            </button>
+            <button type="button" id="buy-skip" class="icon-button buy-skip" title="Пропустить ордер" aria-label="Пропустить ордер" disabled>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4 4 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
+          </div>
         </div>
         <p id="buy-empty" class="hint" hidden>Сейчас нет продавцов в сети или в игре.</p>
         <div class="buy-week">

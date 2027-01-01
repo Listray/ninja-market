@@ -42,8 +42,10 @@ orders = [
 orders[2]["visible"] = False
 assert cheapest_offer(orders, "me")["id"] == "cheap"
 assert cheapest_offer(orders, "me", {"cheap"})["id"] == "next"
+assert cheapest_offer(orders, "me", excluded_ids={"cheap"})["id"] == "next"
+assert cheapest_offer(orders, "me", excluded_ids={"cheap", "next"}) is None
 assert cheapest_offer([offer("hidden", 1)], "me", {"hidden"}) is None
-print("2. Офлайн, покупки и собственные ордера исключены, выбрана минимальная цена — ок")
+print("2. Офлайн, покупки, собственные и пропущенные ордера исключены — ок")
 
 
 class FakeMarket:
@@ -58,7 +60,9 @@ class FakeMarket:
         other = offer("rank-zero", 7)
         other["rank"] = 0
         other["user"]["status"] = "offline"
-        return [other, cheap]
+        following = offer("rank-five-next", 9)
+        following["rank"] = 5
+        return [other, following, cheap]
 
     def statistics(self, slug):
         self.statistics_slug = slug
@@ -92,6 +96,8 @@ item = {
 }
 with patch("trading.catalog.items", return_value=[item]):
     quote = book.buy_quote("mod")
+    following = book.buy_quote("mod", {"rank-five"})
+    exhausted = book.buy_quote("mod", {"rank-five", "rank-five-next"})
     missing = book.buy_quote("missing")
 assert client.order_slug == client.statistics_slug == "pistol_gambit"
 assert quote["item"]["nameEn"] == "Pistol Gambit"
@@ -99,7 +105,11 @@ assert quote["offer"]["seller"] == "seller-rank-five"
 assert quote["offer"]["price"] == 8 and quote["offer"]["rank"] == 5
 assert quote["offer"]["variant"] == "ранг 5"
 assert quote["weekMedian"] == 10, quote
+assert following["offer"]["id"] == "rank-five-next" and following["offer"]["price"] == 9
+assert following["weekMedian"] == 10
+assert exhausted["offer"] is None and exhausted["weekMedian"] is None
 assert missing == {"error": "Предмет не найден"}
 print("3. Котировка содержит продавца, цену и медиану того же ранга — ок")
+print("4. Пропуск возвращает следующий ордер, а исчерпание списка не воскрешает старые — ок")
 
 print("все проверки покупки прошли")

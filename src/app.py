@@ -280,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send_json(trade.buy_quote(query.get("itemId", [""])[0]))
+            self._send_json(trade.buy_quote(query.get("itemId", [""])[0], set(query.get("exclude", []))))
             return
         if path in ("/api/baron/settings", "/api/baron/items", "/api/baron/analysis", "/api/baron/result"):
             user = self._user()

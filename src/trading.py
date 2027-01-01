@@ -176,13 +176,14 @@ def cheapest_offer(
     orders: list[dict],
     user_id: str = "",
     own_ids: set[str] | None = None,
+    excluded_ids: set[str] | None = None,
 ) -> dict | None:
-    own = own_ids or set()
+    ignored = (own_ids or set()) | (excluded_ids or set())
     offers = []
     for order in orders:
         if order.get("type") != "sell" or order.get("visible") is False:
             continue
-        if str(order.get("id") or "") in own:
+        if str(order.get("id") or "") in ignored:
             continue
         user = order.get("user") or {}
         if str(user.get("id") or "") == user_id and user_id:
@@ -745,7 +746,7 @@ class TradeBook:
         options.sort(key=lambda item: (item["nameEn"].casefold(), item["name"].casefold()))
         return {"items": options}
 
-    def buy_quote(self, item_id: str) -> dict:
+    def buy_quote(self, item_id: str, excluded_ids: set[str] | None = None) -> dict:
         options = self.item_options()
         if options.get("error"):
             return {"error": options["error"]}
@@ -756,7 +757,7 @@ class TradeBook:
             user_id = self._user_id or ""
             own_ids = {str(order.get("id") or "") for order in self._mine}
         try:
-            offer = cheapest_offer(self._client.orders(item["slug"]), user_id, own_ids)
+            offer = cheapest_offer(self._client.orders(item["slug"]), user_id, own_ids, excluded_ids)
             subtype = (offer.get("subtype") or None) if offer else None
             rank = offer.get("rank") if offer and isinstance(offer.get("rank"), int) else None
             week_median = weekly_median(self._client.statistics(item["slug"]), subtype, rank)

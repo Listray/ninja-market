@@ -11,6 +11,7 @@ const buyVariantEl = document.querySelector("#buy-variant");
 const buyEmptyEl = document.querySelector("#buy-empty");
 const buyWeekMedianEl = document.querySelector("#buy-week-median");
 const buyCopyEl = document.querySelector("#buy-copy");
+const buySkipEl = document.querySelector("#buy-skip");
 const buyErrorEl = document.querySelector("#buy-error");
 const buyPriceFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 
@@ -19,11 +20,13 @@ let buyController = null;
 let buyRequest = 0;
 let buyOffer = null;
 let buyCopyTimer = 0;
+const buySkipped = new Set();
 
 buyOpenEl.addEventListener("click", openBuy);
 buyCloseEl.addEventListener("click", closeBuy);
 buyCancelEl.addEventListener("click", closeBuy);
 buyCopyEl.addEventListener("click", copyBuyMessage);
+buySkipEl.addEventListener("click", skipBuyOffer);
 buyItemEl.addEventListener("input", () => {
   buyItemEl.dataset.itemId = "";
   clearBuyQuote();
@@ -81,6 +84,7 @@ function showBuyMatches() {
       buyItemEl.value = newItemName(item);
       buyItemEl.dataset.itemId = item.id;
       buyItemList.hidden = true;
+      buySkipped.clear();
       buyItemEl.focus();
       loadBuyQuote(item);
     });
@@ -113,6 +117,7 @@ function clearBuyQuote(message = "Выберите предмет из подс�
   buyController = null;
   buyOffer = null;
   resetBuyCopy();
+  buySkipEl.disabled = true;
   buyResultEl.hidden = true;
   buyLoadingEl.hidden = !message;
   buyLoadingEl.textContent = message;
@@ -121,6 +126,7 @@ function clearBuyQuote(message = "Выберите предмет из подс�
 
 async function openBuy() {
   if (!state.me || state.me.kind !== "user") return;
+  buySkipped.clear();
   buyItemEl.value = "";
   buyItemEl.dataset.itemId = "";
   buyItemEl.disabled = true;
@@ -147,6 +153,7 @@ async function openBuy() {
 
 function closeBuy() {
   if (buyModalEl.hidden) return;
+  buySkipped.clear();
   clearBuyQuote();
   buyItemList.hidden = true;
   buyModalEl.hidden = true;
@@ -164,7 +171,9 @@ async function loadBuyQuote(item) {
   buyLoadingEl.hidden = false;
   buyLoadingEl.textContent = "Ищу продавцов и статистику…";
   try {
-    const response = await fetch(`/api/trade/buy?itemId=${encodeURIComponent(item.id)}`, { signal: controller.signal });
+    const params = new URLSearchParams({ itemId: item.id });
+    for (const id of buySkipped) params.append("exclude", id);
+    const response = await fetch(`/api/trade/buy?${params}`, { signal: controller.signal });
     if (response.status === 401) {
       state.me = { kind: "guest" };
       closeBuy();
@@ -194,7 +203,11 @@ function paintBuyQuote(payload) {
     : "—";
   buyOfferEl.hidden = !buyOffer;
   buyEmptyEl.hidden = Boolean(buyOffer);
+  buyEmptyEl.textContent = buySkipped.size
+    ? "Других продавцов в сети или в игре нет. Пропуски сбросятся при выборе нового предмета или повторном открытии окна."
+    : "Сейчас нет продавцов в сети или в игре.";
   buyCopyEl.disabled = !buyOffer;
+  buySkipEl.disabled = !buyOffer?.id;
   if (!buyOffer) return;
   buyPriceEl.textContent = `${countFormat.format(buyOffer.price)} п`;
   buySellerEl.textContent = `${buyOffer.seller} · ${buyOffer.status === "ingame" ? "в игре" : "в сети"}`;
@@ -202,6 +215,14 @@ function paintBuyQuote(payload) {
   buyVariantEl.textContent = buyOffer.variant || "";
   buyCopyEl.title = "Скопировать сообщение продавцу";
   buyCopyEl.setAttribute("aria-label", `Скопировать сообщение для ${buyOffer.seller}`);
+  buySkipEl.setAttribute("aria-label", `Пропустить ордер продавца ${buyOffer.seller}`);
+}
+
+function skipBuyOffer() {
+  const item = selectedBuyItem();
+  if (!item || !buyOffer?.id) return;
+  buySkipped.add(buyOffer.id);
+  loadBuyQuote(item);
 }
 
 async function copyBuyMessage() {

@@ -2042,6 +2042,8 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   white-space: nowrap;
 }
 .buy-action svg, .buy-action .tradable-icon { width: 16px; height: 16px; flex: 0 0 auto; }
+.buy-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.buy-skip { width: 36px; height: 36px; border-radius: 6px; }
 
 .buy-dialog {
   display: flex;
@@ -2163,7 +2165,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 
 @media (max-width: 640px) {
   .buy-offer { align-items: stretch; flex-direction: column; }
-  .buy-offer .buy-action { align-self: flex-start; }
+  .buy-offer .buy-actions { align-self: flex-start; }
   .baron-settings-grid { grid-template-columns: 1fr; overflow-y: auto; }
   .baron-row { grid-template-columns: minmax(0, 1fr) 28px; }
   .baron-row-status { grid-column: 1; grid-row: 2; text-align: left; }

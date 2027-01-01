@@ -59,8 +59,6 @@ const newPin = document.querySelector("#new-pin");
 const newLinkLabel = document.querySelector("#new-link-label");
 const newLink = document.querySelector("#new-link");
 const newOrderError = document.querySelector("#new-order-error");
-const buyOpenEl = document.querySelector("#buy-open");
-const buyModalEl = document.querySelector("#buy-modal");
 const baronOpenEl = document.querySelector("#baron-open");
 const baronModalEl = document.querySelector("#baron");
 const countFormat = new Intl.NumberFormat("ru-RU");
@@ -226,7 +224,8 @@ function confirmEditLink() {
 
 function busy() {
   const el = document.activeElement;
-  return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden || !newOrderModal.hidden || !buyModalEl.hidden || !baronModalEl.hidden);
+  const buyModal = document.querySelector("#buy-modal");
+  return Boolean(state.folding || state.dragging || (el && rowsEl.contains(el)) || !confirmEl.hidden || !editEl.hidden || !newOrderModal.hidden || (buyModal && !buyModal.hidden) || !baronModalEl.hidden);
 }
 
 editCancel.addEventListener("click", () => closeEdit());
@@ -730,7 +729,7 @@ function render(force) {
   gateEl.hidden = user;
   newGroupEl.disabled = !user;
   newOrderEl.disabled = !user;
-  buyOpenEl.disabled = !user;
+  document.querySelector("#buy-open").disabled = !user;
   baronOpenEl.disabled = !user;
   const board = state.board;
   errorEl.hidden = !board?.error;

@@ -124,7 +124,7 @@ set_auth_error_handler(_expire_market_token)
 
 
 def _request_lane(path: str) -> str:
-    if path == "/api/trade/buy":
+    if path in ("/api/trade/buy", "/api/rivens/buy"):
         return "interactive"
     for prefix, lane in (
         ("/api/trade", "trade"),
@@ -309,6 +309,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(rivens.snapshot(user["token"]))
+            return
+        if path == "/api/rivens/buy":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send_json(rivens.buy_quote(query.get("weapon", [""])[0], set(query.get("exclude", []))))
             return
         if path == "/api/rivens/create/draft":
             if not self._user():

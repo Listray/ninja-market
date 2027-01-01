@@ -16,6 +16,7 @@ const cancelEl = document.querySelector("#quote-cancel");
 const editEl = document.querySelector("#quote-edit");
 const deleteEl = document.querySelector("#quote-delete");
 const newEl = document.querySelector("#new-riven");
+const buyOpenButtonEl = document.querySelector("#buy-open");
 const rollHelperOpenEl = document.querySelector("#roll-helper-open");
 const rollHelperEl = document.querySelector("#roll-helper");
 const rollHelperCloseEl = document.querySelector("#roll-helper-close");
@@ -159,6 +160,7 @@ async function loadRivens() {
       return;
     }
     newEl.disabled = false;
+    buyOpenButtonEl.disabled = false;
     rollHelperOpenEl.disabled = false;
     rerollQuoteOpenEl.disabled = false;
     const board = await response.json();

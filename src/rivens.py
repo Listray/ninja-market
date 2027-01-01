@@ -226,6 +226,47 @@ class RivenBook:
         })
         return result
 
+    def buy_quote(self, weapon_slug: str, excluded_ids: set[str] | None = None) -> dict:
+        try:
+            self._ensure_names()
+        except MarketError as exc:
+            return {"error": str(exc)}
+        with self._lock:
+            weapon = self._weapon_data.get(weapon_slug) if isinstance(weapon_slug, str) else None
+            own_ids = set(self._mine)
+        if weapon is None:
+            return {"error": "Выберите оружие из списка"}
+        try:
+            auctions = self._search(weapon_slug, [], "")
+        except MarketError as exc:
+            return {"error": str(exc)}
+        offer = cheapest_contract(auctions, own_ids, excluded_ids)
+        roll_cost = self.reroll_quote({"weapon": weapon_slug})
+        if roll_cost.get("error"):
+            return {"error": roll_cost["error"]}
+        result = {
+            "item": {"id": weapon_slug, "slug": weapon_slug, "name": weapon["name"], "nameEn": weapon["name"]},
+            "offer": None,
+            "rollCost": roll_cost,
+        }
+        if offer:
+            owner = offer.get("owner") if isinstance(offer.get("owner"), dict) else {}
+            item = offer.get("item") if isinstance(offer.get("item"), dict) else {}
+            roll = str(item.get("name") or weapon["name"])
+            rank = item.get("mod_rank") if isinstance(item.get("mod_rank"), int) and not isinstance(item.get("mod_rank"), bool) else None
+            result["offer"] = {
+                "id": str(offer.get("id") or ""),
+                "seller": owner.get("ingameName") or owner.get("ingame_name"),
+                "status": owner.get("status") or "online",
+                "price": offer.get("buyout_price"),
+                "quantity": 1,
+                "rank": rank,
+                "name": roll,
+                "nameEn": roll,
+                "variant": f"{roll} · ранг {rank}" if rank is not None else roll,
+            }
+        return result
+
     def roll_helper_start(self, payload: dict) -> dict:
         try:
             self._ensure_names()
@@ -1673,6 +1714,32 @@ def _contract_weight(auction: dict, now: datetime | None = None) -> float:
     current = now or datetime.now(timezone.utc)
     age_days = max(0.0, (current - created).total_seconds() / 86400)
     return max(1e-12, 0.5 ** (age_days / CONTRACT_HALF_LIFE_DAYS))
+
+
+def cheapest_contract(
+    auctions: list[dict],
+    own_ids: set[str] | None = None,
+    excluded_ids: set[str] | None = None,
+) -> dict | None:
+    ignored = (own_ids or set()) | (excluded_ids or set())
+    offers = []
+    for auction in auctions:
+        auction_id = str(auction.get("id") or "")
+        if not auction_id or auction_id in ignored:
+            continue
+        if auction.get("closed") is True or auction.get("visible") is False:
+            continue
+        owner = auction.get("owner") if isinstance(auction.get("owner"), dict) else {}
+        if owner.get("status") not in ONLINE:
+            continue
+        seller = owner.get("ingameName") or owner.get("ingame_name")
+        price = auction.get("buyout_price")
+        item = auction.get("item") if isinstance(auction.get("item"), dict) else {}
+        if item.get("type") != "riven" or not isinstance(seller, str) or not seller.strip():
+            continue
+        if isinstance(price, int) and not isinstance(price, bool) and price >= 1:
+            offers.append(auction)
+    return min(offers, key=lambda auction: auction["buyout_price"]) if offers else None
 
 
 def _offer(auction: dict) -> Offer | None:

@@ -2052,6 +2052,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   min-height: 300px;
 }
 .buy-dialog [hidden] { display: none; }
+.buy-tabs { margin: 0 0 16px; }
 .buy-dialog > .hint { margin-bottom: 16px; }
 .buy-result { display: grid; gap: 12px; }
 .buy-offer {

@@ -31,6 +31,10 @@
     <div class="controls">
       <div class="trade-actions">
         <button type="button" id="new-order" class="refresh trade-new">Добавить ордер</button>
+        <button type="button" id="buy-open" class="refresh market-buy-button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
+          <span>Купить</span>
+        </button>
         <button type="button" id="baron-open" class="refresh trade-baron">Дукатный киоск</button>
       </div>
       <div class="field-group" role="group" aria-label="Поиск по названию предмета">
@@ -100,6 +104,44 @@
         <button type="submit" id="new-order-submit" class="refresh" disabled>Создать</button>
       </div>
     </form>
+  </div>
+  <div id="buy-modal" class="modal" hidden>
+    <section class="modal-card create-dialog buy-dialog" role="dialog" aria-modal="true" aria-labelledby="buy-title">
+      <button type="button" id="buy-close" class="chip modal-close" aria-label="Закрыть">×</button>
+      <h2 id="buy-title">Покупка</h2>
+      <label class="create-field" for="buy-item">Предмет
+        <span class="autocomplete">
+          <input id="buy-item" autocomplete="off" placeholder="Начните вводить название">
+          <span id="buy-item-list" class="autocomplete-list" hidden></span>
+        </span>
+      </label>
+      <p id="buy-loading" class="hint">Выберите предмет из подсказок.</p>
+      <div id="buy-result" class="buy-result" hidden>
+        <div id="buy-offer" class="buy-offer">
+          <div class="buy-offer-info">
+            <span class="buy-caption">Самый дешёвый ордер</span>
+            <div class="buy-price-line">
+              <strong id="buy-price"></strong>
+              <span id="buy-seller"></span>
+            </div>
+            <span id="buy-variant" class="buy-variant" hidden></span>
+          </div>
+          <button type="button" id="buy-copy" class="market-buy-button" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
+            <span>Купить</span>
+          </button>
+        </div>
+        <p id="buy-empty" class="hint" hidden>Сейчас нет продавцов в сети или в игре.</p>
+        <div class="buy-week">
+          <span>Медиана за неделю</span>
+          <strong id="buy-week-median">—</strong>
+        </div>
+      </div>
+      <p id="buy-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="buy-cancel" class="chip">Закрыть</button>
+      </div>
+    </section>
   </div>
   <div id="baron" class="modal" hidden>
     <section class="modal-card create-dialog baron-dialog" role="dialog" aria-modal="true" aria-labelledby="baron-title">
@@ -227,6 +269,7 @@
   </div>
   <script src="/shell.js"></script>
   <script src="/trade.js"></script>
+  <script src="/buy.js"></script>
   <script src="/baron.js"></script>
 </body>
 </html>

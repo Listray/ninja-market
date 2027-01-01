@@ -2003,6 +2003,62 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .trade-baron { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 #baron-open:disabled { opacity: 0.55; cursor: default; }
 
+.market-buy-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 7px 14px;
+  background: #152b31;
+  color: #78b9c9;
+  border: 1px solid #28505a;
+  border-radius: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.market-buy-button:hover:not(:disabled) { background: #1c3942; border-color: #3c7080; }
+.market-buy-button:disabled { opacity: 0.55; cursor: default; }
+.market-buy-button svg { width: 18px; height: 18px; flex: 0 0 auto; }
+.market-buy-button.is-copied { color: var(--up); border-color: var(--up); }
+
+.buy-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 94vw);
+  min-height: 300px;
+}
+.buy-dialog [hidden] { display: none; }
+.buy-dialog > .hint { margin-bottom: 16px; }
+.buy-result { display: grid; gap: 12px; }
+.buy-offer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px;
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.buy-offer-info { display: grid; gap: 4px; min-width: 0; }
+.buy-caption, .buy-variant, .buy-week span { color: var(--muted); font-size: 12px; }
+.buy-price-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
+.buy-price-line strong { font-size: 26px; }
+#buy-seller { color: var(--muted); overflow-wrap: anywhere; }
+.buy-empty { margin: 0; }
+.buy-week {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.buy-week strong { font-size: 18px; }
+.buy-dialog .modal-actions { margin-top: auto; padding-top: 18px; }
+
 .baron-dialog {
   display: flex;
   flex-direction: column;
@@ -2085,6 +2141,8 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 #baron-publish:disabled, #baron-settings-next:disabled { opacity: 0.55; cursor: default; }
 
 @media (max-width: 640px) {
+  .buy-offer { align-items: stretch; flex-direction: column; }
+  .buy-offer .market-buy-button { align-self: flex-start; }
   .baron-settings-grid { grid-template-columns: 1fr; overflow-y: auto; }
   .baron-row { grid-template-columns: minmax(0, 1fr) 28px; }
   .baron-row-status { grid-column: 1; grid-row: 2; text-align: left; }

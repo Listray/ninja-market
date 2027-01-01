@@ -63,6 +63,7 @@ FILES = {
     "/shell.js": ("src/web/shell.js", "text/javascript; charset=utf-8"),
     "/flip.js": ("src/web/flip.js", "text/javascript; charset=utf-8"),
     "/trade.js": ("src/web/trade.js", "text/javascript; charset=utf-8"),
+    "/buy.js": ("src/web/buy.js", "text/javascript; charset=utf-8"),
     "/baron.js": ("src/web/baron.js", "text/javascript; charset=utf-8"),
     "/rivens.js": ("src/web/rivens.js", "text/javascript; charset=utf-8"),
     "/vosfor.js": ("src/web/vosfor.js", "text/javascript; charset=utf-8"),
@@ -123,6 +124,8 @@ set_auth_error_handler(_expire_market_token)
 
 
 def _request_lane(path: str) -> str:
+    if path == "/api/trade/buy":
+        return "interactive"
     for prefix, lane in (
         ("/api/trade", "trade"),
         ("/api/baron", "trade"),
@@ -271,6 +274,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
             self._send_json(trade.item_options())
+            return
+        if path == "/api/trade/buy":
+            if not self._user():
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send_json(trade.buy_quote(query.get("itemId", [""])[0]))
             return
         if path in ("/api/baron/settings", "/api/baron/items", "/api/baron/analysis", "/api/baron/result"):
             user = self._user()

@@ -6,6 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from statistics import median
 
 import catalog
 from inbox import Inbox
@@ -158,6 +159,41 @@ def competitor_prices(orders: list[dict], mine: dict, user_id: str) -> list[int]
         if price:
             prices.append(price)
     return prices
+
+
+def weekly_median(
+    payload: dict,
+    subtype: str | None = None,
+    rank: int | None = None,
+) -> float | None:
+    closed = payload.get("statistics_closed") or {}
+    points = _points(closed.get("90days") or [], subtype, rank)
+    prices = [price for _, price in points[-7:]]
+    return float(median(prices)) if prices else None
+
+
+def cheapest_offer(
+    orders: list[dict],
+    user_id: str = "",
+    own_ids: set[str] | None = None,
+) -> dict | None:
+    own = own_ids or set()
+    offers = []
+    for order in orders:
+        if order.get("type") != "sell" or order.get("visible") is False:
+            continue
+        if str(order.get("id") or "") in own:
+            continue
+        user = order.get("user") or {}
+        if str(user.get("id") or "") == user_id and user_id:
+            continue
+        if user.get("status") not in ONLINE:
+            continue
+        price = _whole(order.get("platinum"))
+        seller = user.get("ingameName") or user.get("ingame_name")
+        if price is not None and price > 0 and isinstance(seller, str) and seller.strip():
+            offers.append(order)
+    return min(offers, key=lambda order: _whole(order.get("platinum")) or 0) if offers else None
 
 
 def _volume_note(day_volume: int) -> str:
@@ -708,6 +744,41 @@ class TradeBook:
             })
         options.sort(key=lambda item: (item["nameEn"].casefold(), item["name"].casefold()))
         return {"items": options}
+
+    def buy_quote(self, item_id: str) -> dict:
+        options = self.item_options()
+        if options.get("error"):
+            return {"error": options["error"]}
+        item = next((entry for entry in options["items"] if entry["id"] == item_id), None)
+        if item is None:
+            return {"error": "Предмет не найден"}
+        with self._lock:
+            user_id = self._user_id or ""
+            own_ids = {str(order.get("id") or "") for order in self._mine}
+        try:
+            offer = cheapest_offer(self._client.orders(item["slug"]), user_id, own_ids)
+            subtype = (offer.get("subtype") or None) if offer else None
+            rank = offer.get("rank") if offer and isinstance(offer.get("rank"), int) else None
+            week_median = weekly_median(self._client.statistics(item["slug"]), subtype, rank)
+        except MarketError as exc:
+            return {"error": str(exc)}
+        result = {
+            "item": {key: item[key] for key in ("id", "slug", "name", "nameEn")},
+            "offer": None,
+            "weekMedian": week_median,
+        }
+        if offer:
+            user = offer.get("user") or {}
+            result["offer"] = {
+                "id": str(offer.get("id") or ""),
+                "seller": user.get("ingameName") or user.get("ingame_name"),
+                "status": user.get("status") or "online",
+                "price": _whole(offer.get("platinum")),
+                "quantity": _whole(offer.get("quantity")) or 1,
+                "rank": rank,
+                "variant": _variant(offer),
+            }
+        return result
 
     @staticmethod
     def _order_body(

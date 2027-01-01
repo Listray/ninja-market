@@ -30,12 +30,10 @@
   <section class="panel trade-panel">
     <div class="controls">
       <div class="trade-actions">
-        <button type="button" id="new-order" class="refresh trade-new">Добавить ордер</button>
-        <button type="button" id="buy-open" class="refresh market-buy-button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
-          <span>Купить</span>
+        <button type="button" id="new-order" class="refresh is-tonal trade-new">Добавить ордер</button>
+        <button type="button" id="buy-open" class="refresh is-tonal buy-action">Купить
         </button>
-        <button type="button" id="baron-open" class="refresh trade-baron">Дукатный киоск</button>
+        <button type="button" id="baron-open" class="refresh is-tonal trade-baron">Дукатный киоск</button>
       </div>
       <div class="field-group" role="group" aria-label="Поиск по названию предмета">
         <input id="search" type="search" placeholder="Поиск по названию" autocomplete="off" aria-label="Поиск по названию предмета">
@@ -126,8 +124,8 @@
             </div>
             <span id="buy-variant" class="buy-variant" hidden></span>
           </div>
-          <button type="button" id="buy-copy" class="market-buy-button" disabled>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z M9 8V6a3 3 0 0 1 6 0v2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg>
+          <button type="button" id="buy-copy" class="refresh is-tonal buy-action" disabled>
+            <img class="tradable-icon" src="/marks/tradable.png" alt="" aria-hidden="true">
             <span>Купить</span>
           </button>
         </div>
@@ -177,7 +175,7 @@
           <label><span class="baron-label">Минимум для 100 дукатов, п. <span class="help"><button type="button" class="help-mark" aria-label="Минимум для 100 дукатов">?</button><span class="help-tip" role="tooltip">Минимальная цена продажи для частей с дукатностью 100. Более дешёвые идут в дукатный киоск.</span></span></span><input data-baron-bucket="100" type="number" min="1" step="1" inputmode="numeric"></label>
         </div>
         <div class="modal-actions">
-          <button type="button" id="baron-settings-next" class="refresh">Далее</button>
+          <button type="button" id="baron-settings-next" class="refresh is-tonal">Далее</button>
         </div>
       </section>
 
@@ -194,7 +192,7 @@
         <p id="baron-items-empty" class="hint">Добавьте хотя бы одну прайм-часть.</p>
         <div class="modal-actions">
           <button type="button" id="baron-items-back" class="chip">Назад</button>
-          <button type="button" id="baron-items-next" class="refresh" disabled>Далее</button>
+          <button type="button" id="baron-items-next" class="refresh is-tonal" disabled>Далее</button>
         </div>
       </section>
 

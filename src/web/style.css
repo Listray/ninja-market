@@ -9,6 +9,9 @@
   --up: #7dcea0;
   --down: #e07a6a;
   --chip: #243035;
+  --tonal-fill: color-mix(in srgb, var(--panel) 55%, var(--bg));
+  --tonal-border: color-mix(in srgb, var(--accent) 45%, var(--line));
+  --tonal-hover: var(--panel);
   font-family: "Segoe UI", sans-serif;
 }
 
@@ -310,13 +313,23 @@ h1 {
 .segment, .chip, .refresh {
   background: var(--chip);
   border: 1px solid var(--line);
-  border-radius: 999px;
 }
 
-.segment button, .chip, .refresh {
+.segment { border-radius: 999px; }
+.chip, .refresh { border-radius: 6px; }
+
+.segment button {
   background: transparent;
   border: 0;
   border-radius: 999px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+.chip, .refresh {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
   padding: 7px 12px;
   cursor: pointer;
 }
@@ -341,6 +354,24 @@ h1 {
 .chip.is-on, .refresh {
   background: var(--accent);
   color: #1b1408;
+}
+
+.refresh.is-tonal {
+  background: var(--tonal-fill);
+  border-color: var(--tonal-border);
+  color: var(--accent);
+}
+.refresh.is-tonal:hover:not(:disabled) {
+  background: var(--tonal-hover);
+  border-color: var(--accent);
+}
+.refresh.is-tonal.is-copied { background: var(--up); border-color: var(--up); color: #1b1408; }
+.refresh:disabled, .chip:disabled { opacity: 0.55; cursor: default; }
+
+.modal-card, .vos-card, .inbox, .toast, .profile-menu-card {
+  --tonal-fill: transparent;
+  --tonal-border: color-mix(in srgb, var(--accent) 30%, var(--line));
+  --tonal-hover: color-mix(in srgb, var(--text) 5%, transparent);
 }
 
 .glyph, .icon-button svg {
@@ -1497,7 +1528,7 @@ th.actions, td.actions { text-align: left; width: 1%; padding-left: 4px; padding
 }
 
 .icon-btn svg { width: 15px; height: 15px; }
-.icon-btn .tradable-icon { width: 16px; height: 16px; filter: brightness(0) invert(1); }
+.tradable-icon { width: 16px; height: 16px; filter: brightness(0) invert(1); }
 .icon-btn:hover { border-color: var(--accent); }
 .icon-btn.is-linked { color: #e06a6a; border-color: #8a3d3d; }
 .icon-btn.is-linked:hover { border-color: #e06a6a; }
@@ -2003,24 +2034,14 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .trade-baron { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 #baron-open:disabled { opacity: 0.55; cursor: default; }
 
-.market-buy-button {
+.buy-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 38px;
-  padding: 7px 14px;
-  background: #152b31;
-  color: #78b9c9;
-  border: 1px solid #28505a;
-  border-radius: 6px;
   white-space: nowrap;
-  cursor: pointer;
 }
-.market-buy-button:hover:not(:disabled) { background: #1c3942; border-color: #3c7080; }
-.market-buy-button:disabled { opacity: 0.55; cursor: default; }
-.market-buy-button svg { width: 18px; height: 18px; flex: 0 0 auto; }
-.market-buy-button.is-copied { color: var(--up); border-color: var(--up); }
+.buy-action svg, .buy-action .tradable-icon { width: 16px; height: 16px; flex: 0 0 auto; }
 
 .buy-dialog {
   display: flex;
@@ -2142,7 +2163,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 
 @media (max-width: 640px) {
   .buy-offer { align-items: stretch; flex-direction: column; }
-  .buy-offer .market-buy-button { align-self: flex-start; }
+  .buy-offer .buy-action { align-self: flex-start; }
   .baron-settings-grid { grid-template-columns: 1fr; overflow-y: auto; }
   .baron-row { grid-template-columns: minmax(0, 1fr) 28px; }
   .baron-row-status { grid-column: 1; grid-row: 2; text-align: left; }

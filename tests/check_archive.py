@@ -8,6 +8,7 @@ from pathlib import Path
 
 from riven_archive import RivenArchive
 from rivens import RivenBook, _next_archive_query, _search_price_stats
+from store import Store
 
 
 def auction(auction_id, price=100, positives=("a", "b"), negative="", weapon="test"):
@@ -220,5 +221,52 @@ with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / 
     assert book.clear_create_draft() == {"ok": True}
     assert book.create_draft() == {"draft": None}
     print("7. Черновик: частичная форма сохраняется, восстанавливается и удаляется — ок")
+
+class ToggleArchive:
+    def weapon_counts(self):
+        return {"test": 0}
+    def search_keys(self, weapon):
+        return set()
+    def contracts(self, weapon):
+        return []
+    def has_search(self, weapon, positives, negative):
+        return False
+    def record_search(self, *args, **kwargs):
+        return 0
+    def close(self):
+        pass
+
+
+with tempfile.TemporaryDirectory() as directory:
+    store = Store(Path(directory) / "settings.db")
+    client = EmptyClient()
+    archive = ToggleArchive()
+    book = RivenBook(client, archive=archive, store=store)
+    book._weapons = {"test": "Test"}
+    book._stats = {"a": "A"}
+    book._weapon_data = {"test": {"slug": "test", "name": "Test", "rivenType": "pistol"}}
+    book._attribute_data = {}
+    assert book.archive_enabled()
+    book.start_archive()
+    deadline = time.monotonic() + 3
+    while not client.calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert client.calls
+    book.set_archive_enabled(False)
+    time.sleep(0.1)
+    stopped = len(client.calls)
+    time.sleep(0.2)
+    assert len(client.calls) == stopped, client.calls
+    assert store.meta_get("rivens_archive_enabled") == "0"
+    book.set_archive_enabled(True)
+    deadline = time.monotonic() + 3
+    while len(client.calls) == stopped and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(client.calls) > stopped
+    assert store.meta_get("rivens_archive_enabled") == "1"
+    book.set_archive_enabled(False)
+    book.close()
+    store.close()
+    print("8. Фоновый архив: настройка сохраняется, выключение и возобновление работают — ок")
 
 print("все проверки архива разломов прошли")

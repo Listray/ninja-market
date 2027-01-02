@@ -32,6 +32,7 @@ dock.innerHTML = `
       <button type="button" id="controls-tab-flip" class="controls-segment" role="tab" data-controls-tab="flip" aria-controls="controls-list" aria-selected="false" tabindex="-1">Перекуп</button>
       <button type="button" id="controls-tab-ducats" class="controls-segment" role="tab" data-controls-tab="ducats" aria-controls="controls-list" aria-selected="false" tabindex="-1">Дуканатор</button>
       <button type="button" id="controls-tab-vosfor" class="controls-segment" role="tab" data-controls-tab="vosfor" aria-controls="controls-list" aria-selected="false" tabindex="-1">Восфоронатор</button>
+      <button type="button" id="controls-tab-rivens" class="controls-segment" role="tab" data-controls-tab="rivens" aria-controls="controls-list" aria-selected="false" tabindex="-1">Моды разлома</button>
     </div>
     <div id="controls-list" role="tabpanel" aria-labelledby="controls-tab-trade"></div>
   </section>
@@ -309,6 +310,21 @@ function renderControls(data) {
   }
   vosfor.appendChild(segments);
   columns.set("vosfor", vosfor);
+
+  const rivens = document.createElement("div");
+  rivens.className = "controls-module";
+  const archiveSetting = document.createElement("div");
+  archiveSetting.className = "controls-setting";
+  archiveSetting.appendChild(controlSwitch("Фоновое пополнение базы", data.rivens?.archiveEnabled !== false, (on) => saveControls({ rivens: { archiveEnabled: on } })));
+  const archiveHelp = document.createElement("span");
+  archiveHelp.className = "help";
+  archiveHelp.innerHTML = `
+    <button type="button" class="help-mark" aria-label="Что делает фоновое пополнение" aria-describedby="archive-help">?</button>
+    <span class="help-tip" id="archive-help" role="tooltip">В фоне ищет контракты и сохраняет их в локальную базу для оценок и цены под ролл. Выключение останавливает новые запросы, уже собранные данные остаются.</span>
+  `;
+  archiveSetting.appendChild(archiveHelp);
+  rivens.appendChild(archiveSetting);
+  columns.set("rivens", rivens);
 
   for (const [key, column] of columns) {
     column.dataset.controlsPanel = key;
@@ -797,19 +813,19 @@ function scheduleModalHelp(help) {
 }
 
 document.addEventListener("mouseover", (event) => {
-  const help = event.target.closest(".modal .help");
+  const help = event.target.closest(".modal .help, .inbox .help");
   if (help) scheduleModalHelp(help);
 });
 document.addEventListener("focusin", (event) => {
-  const help = event.target.closest(".modal .help");
+  const help = event.target.closest(".modal .help, .inbox .help");
   if (help) scheduleModalHelp(help);
 });
 window.addEventListener("resize", () => {
-  const help = document.querySelector(".modal .help:hover, .modal .help:focus-within");
+  const help = document.querySelector(".modal .help:hover, .modal .help:focus-within, .inbox .help:hover, .inbox .help:focus-within");
   if (help) positionModalHelp(help);
 });
 document.addEventListener("scroll", () => {
-  const help = document.querySelector(".modal .help:hover, .modal .help:focus-within");
+  const help = document.querySelector(".modal .help:hover, .modal .help:focus-within, .inbox .help:hover, .inbox .help:focus-within");
   if (help) positionModalHelp(help);
 }, true);
 

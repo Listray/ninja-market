@@ -105,7 +105,7 @@ sessions = Sessions(store)
 flip = FlipScanner(flip_client, store, inbox, scanner)
 trade = TradeBook(trade_client, store, inbox, scanner, sessions)
 baron = BaronBook(trade_client, store, inbox, trade)
-rivens = RivenBook(client, inbox, archive=RivenArchive())
+rivens = RivenBook(client, inbox, archive=RivenArchive(), store=store)
 vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
 oauth_controller = None
@@ -695,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
             vosfor_part = payload.get("vosfor")
             if isinstance(vosfor_part, dict) and "mode" in vosfor_part:
                 vosfor.set_mode(str(vosfor_part["mode"]))
+            rivens_part = payload.get("rivens")
+            if isinstance(rivens_part, dict) and "archiveEnabled" in rivens_part:
+                rivens.set_archive_enabled(bool(rivens_part["archiveEnabled"]))
             orders_part = payload.get("orders")
             if isinstance(orders_part, dict):
                 if "enabled" in orders_part:
@@ -789,6 +792,7 @@ class Handler(BaseHTTPRequestHandler):
             "trade": {"enabled": trade.autofollow(), "notify": trade.notify_enabled(), "floor": trade.price_floor()},
             "flip": flip.settings(),
             "vosfor": {"mode": vosfor.mode()},
+            "rivens": {"archiveEnabled": rivens.archive_enabled()},
             "orders": {"enabled": scanner.status()["enabled"], **scanner.notify_settings()},
         }
 

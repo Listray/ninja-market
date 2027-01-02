@@ -1014,12 +1014,16 @@ body { padding-bottom: 72px; }
 .inbox h2 { margin: 0 0 8px; font-size: 16px; }
 
 /* Панель управления: одна категория на активной вкладке. */
-.inbox.controls { display: block; width: min(460px, 92vw); max-height: 70vh; }
+.inbox.controls { display: block; width: min(560px, 92vw); max-height: 70vh; }
 .inbox.controls[hidden] { display: none; }
-.controls-tabs { margin-bottom: 12px; }
+.controls-tabs { gap: 6px; margin-bottom: 12px; }
+.controls-tabs .controls-segment { padding: 6px 10px; }
 .controls #controls-list { display: block; }
 .controls-module { padding: 8px 0; }
 .controls-module[hidden] { display: none; }
+.controls-setting { display: flex; align-items: center; gap: 8px; }
+.controls-setting .switch { flex: 1; min-width: 0; }
+.controls-setting .help { flex: 0 0 auto; }
 .controls-module .switch {
   width: 100%;
   display: flex;
@@ -1657,7 +1661,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 }
 
 .modal[hidden] { display: none; }
-.modal .help-tip { position: fixed; z-index: 1000; }
+.modal .help-tip, .inbox .help-tip { position: fixed; z-index: 1000; }
 
 .modal-card {
   width: min(480px, 92vw);

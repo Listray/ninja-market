@@ -52,10 +52,11 @@ def _task_id(value: object) -> int:
 
 
 class RivenBook:
-    def __init__(self, client: MarketClient, inbox=None, archive=None, history_policy=None) -> None:
+    def __init__(self, client: MarketClient, inbox=None, archive=None, history_policy=None, store=None) -> None:
         self._client = client
         self._inbox = inbox
         self._archive = archive
+        self._store = store
         self._history_policy = history_policy or AcceptAllHistory()
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -80,6 +81,8 @@ class RivenBook:
         self._warm_done = 0
         self._warm_total = 3
         self._archive_started = False
+        self._archive_enabled = store.meta_get("rivens_archive_enabled") != "0" if store is not None else True
+        self._archive_wake = threading.Event()
         threading.Thread(target=self._loop, name="rivens", daemon=True).start()
         threading.Thread(target=self._task_loop, name="riven-tasks", daemon=True).start()
 
@@ -99,9 +102,22 @@ class RivenBook:
         if self._archive is not None:
             self._archive.close()
 
+    def archive_enabled(self) -> bool:
+        with self._lock:
+            return self._archive_enabled
+
+    def set_archive_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._archive_enabled = enabled
+        if self._store is not None:
+            self._store.meta_set("rivens_archive_enabled", "1" if enabled else "0")
+        if enabled:
+            self.start_archive()
+        self._archive_wake.set()
+
     def start_archive(self) -> None:
         with self._lock:
-            if self._archive is None or self._archive_started:
+            if self._archive is None or self._archive_started or not self._archive_enabled:
                 return
             self._archive_started = True
         threading.Thread(target=self._archive_loop, name="riven-archive", daemon=True).start()
@@ -790,6 +806,10 @@ class RivenBook:
     def _archive_loop(self) -> None:
         set_lane("riven_archive")
         while True:
+            if not self.archive_enabled():
+                self._archive_wake.wait()
+                self._archive_wake.clear()
+                continue
             try:
                 self._ensure_names()
                 with self._lock:
@@ -797,10 +817,10 @@ class RivenBook:
                     attributes = dict(self._attribute_data)
                 query = _next_archive_query(weapons, attributes, self._archive)
                 if query is None:
-                    time.sleep(60)
+                    self._archive_wait(60)
                     continue
                 if not CONTRACT_SEARCH_BUDGET.allow_background():
-                    time.sleep(1)
+                    self._archive_wait(1)
                     continue
                 weapon, positives, negative = query
                 if self._archive.has_search(weapon, positives, negative):
@@ -811,15 +831,19 @@ class RivenBook:
                     f"контрактов={len(auctions)}",
                     flush=True,
                 )
-                time.sleep(random.uniform(1.0, 3.0))
+                self._archive_wait(random.uniform(1.0, 3.0))
             except MarketRateLimitError:
-                time.sleep(ARCHIVE_RATE_LIMIT_SECONDS)
+                self._archive_wait(ARCHIVE_RATE_LIMIT_SECONDS)
             except MarketError as exc:
                 print(f"Архив разломов: {exc}", flush=True)
-                time.sleep(30)
+                self._archive_wait(30)
             except Exception as exc:
                 print(f"Архив разломов: ошибка фонового обхода: {exc}", flush=True)
-                time.sleep(30)
+                self._archive_wait(30)
+
+    def _archive_wait(self, seconds: float) -> None:
+        self._archive_wake.wait(seconds)
+        self._archive_wake.clear()
 
     def _load(self, token: str) -> None:
         with self._lock:

@@ -59,32 +59,6 @@ function baronShowError(message) {
   baronError.textContent = message || "";
 }
 
-function baronPositionHelp(help) {
-  const tip = help.querySelector(".help-tip");
-  if (!tip) return;
-  const anchor = help.getBoundingClientRect();
-  const margin = 12;
-  const width = Math.min(300, window.innerWidth - margin * 2);
-  tip.style.width = `${width}px`;
-  tip.style.maxHeight = `${window.innerHeight - margin * 2}px`;
-  const left = Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin));
-  let top = anchor.bottom + 8;
-  const height = tip.offsetHeight;
-  if (top + height > window.innerHeight - margin) top = Math.max(margin, anchor.top - height - 8);
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
-}
-
-for (const help of document.querySelectorAll("#baron .help")) {
-  const position = () => requestAnimationFrame(() => baronPositionHelp(help));
-  help.addEventListener("mouseenter", position);
-  help.addEventListener("focusin", position);
-}
-window.addEventListener("resize", () => {
-  const help = document.querySelector("#baron .help:hover");
-  if (help) baronPositionHelp(help);
-});
-
 function baronShowScreen(name) {
   baronState.screen = name;
   document.querySelectorAll("[data-baron-screen]").forEach((screen) => {

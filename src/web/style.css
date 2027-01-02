@@ -1408,7 +1408,7 @@ button.riven-card {
 
 .settings-dialog { width: min(560px, 94vw); }
 .settings-dialog [hidden] { display: none; }
-.settings-dialog > h3 { margin: 0 0 12px; font-size: 15px; }
+.settings-dialog > h3 { display: flex; align-items: center; gap: 7px; margin: 0 0 12px; font-size: 15px; }
 .settings-path-controls { display: flex; align-items: center; gap: 8px; }
 .settings-path-controls input { flex: 1; min-width: 0; text-overflow: ellipsis; }
 .settings-path-controls .refresh { flex: 0 0 auto; }
@@ -1661,6 +1661,7 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 }
 
 .modal[hidden] { display: none; }
+.modal .help-tip { position: fixed; z-index: 1000; }
 
 .modal-card {
   width: min(480px, 92vw);
@@ -2088,7 +2089,6 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
   border-radius: 10px;
 }
 .buy-week strong { font-size: 18px; }
-.buy-dialog .modal-actions { margin-top: auto; padding-top: 18px; }
 
 .baron-dialog {
   display: flex;
@@ -2099,7 +2099,6 @@ tr.drop-root.is-drop td { color: var(--text); border-bottom-color: var(--accent)
 .baron-dialog [hidden] { display: none; }
 .baron-dialog > h2 { margin-bottom: 10px; }
 .baron-dialog > .error { flex: 0 0 auto; margin: 10px 0 0; }
-.baron-dialog .help-tip { position: fixed; z-index: 1000; }
 .baron-steps {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

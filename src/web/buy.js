@@ -43,9 +43,6 @@ document.body.insertAdjacentHTML("beforeend", `
         </div>
       </div>
       <p id="buy-error" class="error" hidden></p>
-      <div class="modal-actions">
-        <button type="button" id="buy-cancel" class="chip">Закрыть</button>
-      </div>
     </section>
   </div>
 `);
@@ -54,7 +51,6 @@ const buyOpenEl = document.querySelector("#buy-open");
 const buyModalEl = document.querySelector("#buy-modal");
 const buyPanelEl = document.querySelector("#buy-panel");
 const buyCloseEl = document.querySelector("#buy-close");
-const buyCancelEl = document.querySelector("#buy-cancel");
 const buyTabEls = [...document.querySelectorAll(".buy-tabs [data-buy-tab]")];
 const buyItemLabelEl = document.querySelector("#buy-item-label");
 const buyItemEl = document.querySelector("#buy-item");
@@ -89,7 +85,6 @@ const buySkipped = new Set();
 
 buyOpenEl?.addEventListener("click", () => openBuy(buyOpenEl.dataset.buyTab || "items"));
 buyCloseEl.addEventListener("click", closeBuy);
-buyCancelEl.addEventListener("click", closeBuy);
 buyCopyEl.addEventListener("click", copyBuyMessage);
 buySkipEl.addEventListener("click", skipBuyOffer);
 for (const button of buyTabEls) {

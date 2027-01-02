@@ -582,8 +582,12 @@ document.body.insertAdjacentHTML("beforeend", `
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       </button>
       <h2 id="settings-title">Настройки</h2>
-      <h3>Хранилище данных</h3>
-      <p class="hint">Переносятся база, каталог и данные WebView. Логи и временные файлы не переносятся. Существующие файлы в новой папке не перезаписываются. После успешной синхронизации старая папка удаляется.</p>
+      <h3>Хранилище данных
+        <span class="help">
+          <button type="button" class="help-mark" aria-label="Как работает хранилище" aria-describedby="settings-storage-help">?</button>
+          <span class="help-tip" id="settings-storage-help" role="tooltip">Переносятся база, каталог и данные WebView. Логи и временные файлы не переносятся. Существующие файлы в новой папке не перезаписываются. После успешной синхронизации старая папка удаляется.</span>
+        </span>
+      </h3>
       <label class="create-field" for="settings-current">Текущая папка
         <input id="settings-current" readonly>
       </label>
@@ -596,7 +600,6 @@ document.body.insertAdjacentHTML("beforeend", `
       <p id="settings-progress" class="hint" role="status"></p>
       <p id="settings-error" class="error" hidden></p>
       <div class="modal-actions">
-        <button type="button" id="settings-cancel" class="chip">Закрыть</button>
         <button type="button" id="settings-start" class="refresh is-tonal" disabled>Начать перенос</button>
         <button type="button" id="settings-restart" class="refresh" hidden>Завершить и перезапустить</button>
       </div>
@@ -704,12 +707,47 @@ settingsBrowseEl.addEventListener("click", () => settingsAction({ action: "brows
 settingsStartEl.addEventListener("click", () => settingsAction({ action: "start", path: settingsPathEl.value }));
 settingsRestartEl.addEventListener("click", () => settingsAction({ action: "restart" }));
 settingsCloseEl.addEventListener("click", closeSettings);
-document.querySelector("#settings-cancel").addEventListener("click", closeSettings);
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !settingsModalEl.hidden) {
     event.stopImmediatePropagation();
     closeSettings();
   }
+}, true);
+
+function positionModalHelp(help) {
+  const tip = help.querySelector(".help-tip");
+  if (!tip) return;
+  const anchor = help.getBoundingClientRect();
+  const margin = 12;
+  const width = Math.min(360, window.innerWidth - margin * 2);
+  tip.style.width = `${width}px`;
+  tip.style.maxHeight = `${window.innerHeight - margin * 2}px`;
+  tip.style.left = `${Math.max(margin, Math.min(anchor.left, window.innerWidth - width - margin))}px`;
+  let top = anchor.bottom + 8;
+  const height = tip.offsetHeight;
+  if (top + height > window.innerHeight - margin) top = Math.max(margin, anchor.top - height - 8);
+  tip.style.top = `${top}px`;
+}
+
+function scheduleModalHelp(help) {
+  requestAnimationFrame(() => positionModalHelp(help));
+}
+
+document.addEventListener("mouseover", (event) => {
+  const help = event.target.closest(".modal .help");
+  if (help) scheduleModalHelp(help);
+});
+document.addEventListener("focusin", (event) => {
+  const help = event.target.closest(".modal .help");
+  if (help) scheduleModalHelp(help);
+});
+window.addEventListener("resize", () => {
+  const help = document.querySelector(".modal .help:hover, .modal .help:focus-within");
+  if (help) positionModalHelp(help);
+});
+document.addEventListener("scroll", () => {
+  const help = document.querySelector(".modal .help:hover, .modal .help:focus-within");
+  if (help) positionModalHelp(help);
 }, true);
 
 const STATUS_LABEL = {

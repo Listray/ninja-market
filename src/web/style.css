@@ -1013,17 +1013,13 @@ body { padding-bottom: 72px; }
 .inbox.is-closing { pointer-events: none; }
 .inbox h2 { margin: 0 0 8px; font-size: 16px; }
 
-/* Мастер-панель управления модулями: широкая, модули — колонками. */
-.inbox.controls { display: block; width: min(880px, 92vw); max-height: 70vh; }
+/* Панель управления: одна категория на активной вкладке. */
+.inbox.controls { display: block; width: min(460px, 92vw); max-height: 70vh; }
 .inbox.controls[hidden] { display: none; }
-.controls #controls-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 4px 16px;
-  align-items: start;
-}
+.controls-tabs { margin-bottom: 12px; }
+.controls #controls-list { display: block; }
 .controls-module { padding: 8px 0; }
-.controls-module h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.controls-module[hidden] { display: none; }
 .controls-module .switch {
   width: 100%;
   display: flex;

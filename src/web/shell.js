@@ -27,7 +27,13 @@ dock.innerHTML = `
   </section>
   <section id="controls" class="inbox controls" hidden>
     <h2>Управление</h2>
-    <div id="controls-list"></div>
+    <div class="controls-segments controls-tabs" role="tablist" aria-label="Категории управления">
+      <button type="button" id="controls-tab-trade" class="controls-segment is-on" role="tab" data-controls-tab="trade" aria-controls="controls-list" aria-selected="true">Портфель</button>
+      <button type="button" id="controls-tab-flip" class="controls-segment" role="tab" data-controls-tab="flip" aria-controls="controls-list" aria-selected="false" tabindex="-1">Перекуп</button>
+      <button type="button" id="controls-tab-ducats" class="controls-segment" role="tab" data-controls-tab="ducats" aria-controls="controls-list" aria-selected="false" tabindex="-1">Дуканатор</button>
+      <button type="button" id="controls-tab-vosfor" class="controls-segment" role="tab" data-controls-tab="vosfor" aria-controls="controls-list" aria-selected="false" tabindex="-1">Восфоронатор</button>
+    </div>
+    <div id="controls-list" role="tabpanel" aria-labelledby="controls-tab-trade"></div>
   </section>
   <div class="dock-actions">
     <button type="button" id="bell" class="bell" aria-label="Уведомления">
@@ -206,38 +212,89 @@ function controlNumber(label, value, handler, minimum = 0) {
   return wrap;
 }
 
+let controlsActiveTab = "trade";
+
+function paintControlsTabs() {
+  for (const button of document.querySelectorAll("[data-controls-tab]")) {
+    const active = button.dataset.controlsTab === controlsActiveTab;
+    button.classList.toggle("is-on", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+    button.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of controlsListEl.children) {
+    panel.hidden = panel.dataset.controlsPanel !== controlsActiveTab;
+    panel.setAttribute("aria-labelledby", `controls-tab-${panel.dataset.controlsPanel}`);
+  }
+  controlsListEl.setAttribute("aria-labelledby", `controls-tab-${controlsActiveTab}`);
+}
+
+let controlsMeasureFrame = 0;
+
+function measureControlsPanels() {
+  if (controlsEl.hidden || !controlsListEl.children.length) return;
+  controlsListEl.style.visibility = "hidden";
+  controlsListEl.style.minHeight = "0px";
+  let height = 0;
+  for (const panel of controlsListEl.children) {
+    panel.hidden = false;
+    height = Math.max(height, panel.scrollHeight);
+  }
+  controlsListEl.style.minHeight = `${Math.ceil(height)}px`;
+  controlsListEl.style.visibility = "";
+  paintControlsTabs();
+}
+
+window.addEventListener("resize", () => {
+  cancelAnimationFrame(controlsMeasureFrame);
+  controlsMeasureFrame = requestAnimationFrame(measureControlsPanels);
+});
+
+for (const button of document.querySelectorAll("[data-controls-tab]")) {
+  button.addEventListener("click", () => {
+    controlsActiveTab = button.dataset.controlsTab;
+    paintControlsTabs();
+  });
+  button.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const tabs = [...document.querySelectorAll("[data-controls-tab]")];
+    const direction = event.key === "ArrowRight" ? 1 : -1;
+    const current = tabs.findIndex((item) => item.dataset.controlsTab === controlsActiveTab);
+    const next = tabs[(current + direction + tabs.length) % tabs.length];
+    controlsActiveTab = next.dataset.controlsTab;
+    paintControlsTabs();
+    next.focus();
+  });
+}
+
 function renderControls(data) {
   controlsListEl.replaceChildren();
-  const columns = [];
+  const columns = new Map();
 
   const trade = document.createElement("div");
   trade.className = "controls-module";
-  trade.innerHTML = "<h3>Портфель</h3>";
   trade.appendChild(controlSwitch("Ведение цен", !!data.trade?.enabled, (on) => saveControls({ trade: { enabled: on } })));
   trade.appendChild(controlSwitch("Уведомления", !!data.trade?.notify, (on) => saveControls({ trade: { notify: on } }), !data.trade?.enabled));
   trade.appendChild(controlNumber("Минимальная цена, п.", data.trade?.floor ?? 4, (value) => saveControls({ trade: { floor: value } }), 1));
-  columns.push(trade);
+  columns.set("trade", trade);
 
   const flip = document.createElement("div");
   flip.className = "controls-module";
-  flip.innerHTML = "<h3>Перекуп</h3>";
   flip.appendChild(controlSwitch("Поиск сделок", !!data.flip?.enabled, (on) => saveControls({ flip: { enabled: on } })));
   flip.appendChild(controlSwitch("Уведомления", !!data.flip?.notify, (on) => saveControls({ flip: { notify: on } }), !data.flip?.enabled));
   flip.appendChild(controlNumber("Порог уведомлений, п.", data.flip?.notifyMin ?? 8, (value) => saveControls({ flip: { notifyMin: value } })));
-  columns.push(flip);
+  columns.set("flip", flip);
 
   const ducats = document.createElement("div");
   ducats.className = "controls-module";
-  ducats.innerHTML = "<h3>Дуканатор</h3>";
   ducats.appendChild(controlSwitch("Поиск ордеров", !!data.orders?.enabled, (on) => saveControls({ orders: { enabled: on } })));
   ducats.appendChild(controlSwitch("Уведомления", !!data.orders?.notify, (on) => saveControls({ orders: { notify: on } }), !data.orders?.enabled));
   ducats.appendChild(controlNumber("Дукатов за трейд", data.orders?.notifyDucats ?? 600, (value) => saveControls({ orders: { notifyDucats: value } })));
   ducats.appendChild(controlNumber("Дукатов за платину", data.orders?.notifyRatio ?? 10, (value) => saveControls({ orders: { notifyRatio: value } })));
-  columns.push(ducats);
+  columns.set("ducats", ducats);
 
   const vosfor = document.createElement("div");
   vosfor.className = "controls-module";
-  vosfor.innerHTML = "<h3>Восфоронатор</h3>";
   const segments = document.createElement("div");
   segments.className = "controls-segments";
   const mode = data.vosfor?.mode || "all";
@@ -251,9 +308,15 @@ function renderControls(data) {
     segments.appendChild(option);
   }
   vosfor.appendChild(segments);
-  columns.push(vosfor);
+  columns.set("vosfor", vosfor);
 
-  for (const column of columns) controlsListEl.appendChild(column);
+  for (const [key, column] of columns) {
+    column.dataset.controlsPanel = key;
+    column.id = `controls-panel-${key}`;
+    controlsListEl.appendChild(column);
+  }
+  paintControlsTabs();
+  measureControlsPanels();
 }
 
 function isLinkSuggestion(item) {

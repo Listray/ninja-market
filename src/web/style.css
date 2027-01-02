@@ -1406,6 +1406,13 @@ button.riven-card {
 #reroll-quote-open:disabled { opacity: 0.55; cursor: default; }
 #reroll-quote-result[readonly] { color: var(--text); font-weight: 600; }
 
+.settings-dialog { width: min(560px, 94vw); }
+.settings-dialog [hidden] { display: none; }
+.settings-dialog > h3 { margin: 0 0 12px; font-size: 15px; }
+.settings-path-controls { display: flex; align-items: center; gap: 8px; }
+.settings-path-controls input { flex: 1; min-width: 0; text-overflow: ellipsis; }
+.settings-path-controls .refresh { flex: 0 0 auto; }
+
 .roll-helper-dialog {
   position: relative;
   display: flex;

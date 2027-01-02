@@ -95,6 +95,10 @@ class RivenBook:
             self._warm_done = 0
         self._wake.set()
 
+    def close(self) -> None:
+        if self._archive is not None:
+            self._archive.close()
+
     def start_archive(self) -> None:
         with self._lock:
             if self._archive is None or self._archive_started:

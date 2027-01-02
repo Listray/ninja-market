@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -84,6 +85,29 @@ class DesktopApi:
     def __init__(self) -> None:
         self.main_window = None
         self._oauth_lock = threading.Lock()
+        self.storage_restart = False
+
+    def choose_data_directory(self) -> dict:
+        if self.main_window is None:
+            return {"error": "Окно приложения ещё не готово"}
+        try:
+            dialog = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+            selected = self.main_window.create_file_dialog(dialog)
+            return {"path": str(selected[0]) if selected else ""}
+        except Exception as exc:
+            return {"error": f"Не удалось открыть выбор папки: {exc}"}
+
+    def finish_storage_migration(self) -> dict:
+        if not app.storage.status().get("ready"):
+            return {"error": "Дождитесь завершения копирования"}
+        if self.main_window is None:
+            return {"error": "Окно приложения недоступно"}
+        if not self.storage_restart:
+            self.storage_restart = True
+            timer = threading.Timer(0.2, self.main_window.destroy)
+            timer.daemon = True
+            timer.start()
+        return {"ok": True}
 
     def start_oauth(self, provider: str, remember: bool = False) -> dict:
         if provider not in self.PROVIDERS:
@@ -380,6 +404,36 @@ def _error(message: str) -> None:
         ctypes.windll.user32.MessageBoxW(0, message, "Ninja Market", 0x10)
 
 
+def _relaunch() -> None:
+    frozen = getattr(sys, "frozen", False)
+    command = [sys.executable] if frozen else [sys.executable, os.path.abspath(sys.argv[0])]
+    subprocess.Popen(command)
+    if os.name == "nt" and frozen:
+        current = os.getpid()
+        try:
+            query = f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {current}').ParentProcessId"
+            parent = int(subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", query],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).strip())
+            if parent > 0 and parent != current:
+                subprocess.run(
+                    ["taskkill", "/PID", str(parent), "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        subprocess.run(
+            ["taskkill", "/PID", str(current), "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
 def main() -> None:
     log = logging.getLogger()
     handler = logging.FileHandler(data_root() / "desktop.log", encoding="utf-8")
@@ -408,6 +462,7 @@ def main() -> None:
     window.events.shown += window_state.attach
     api.main_window = window
     app.oauth_controller = api
+    app.desktop_controller = api
     window.events.response_received += lambda response: _record_browser_response(window, response)
     try:
         webview.start(
@@ -420,9 +475,19 @@ def main() -> None:
         _error("Не удалось открыть окно. Подробности записаны в desktop.log.")
     finally:
         app.oauth_controller = None
+        app.desktop_controller = None
         app.shutdown()
         server.shutdown()
         server.server_close()
+        if api.storage_restart:
+            result = app.storage.finalize()
+            if result.get("error"):
+                _error(result["error"])
+            else:
+                if result.get("warning"):
+                    logging.getLogger("desktop").warning(result["warning"])
+                _relaunch()
+                os._exit(0)
 
 
 if __name__ == "__main__":

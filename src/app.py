@@ -18,6 +18,7 @@ from inbox import Inbox
 from market import MarketAuthError, MarketClient, MarketError, MarketWsSession, set_auth_error_handler, set_lane, SCHEDULER
 from orders import OrderScanner
 from session import Sessions
+from storage import StorageMigration
 from store import Store
 from riven_archive import RivenArchive
 from rivens import RivenBook
@@ -84,6 +85,7 @@ FILES = {
 }
 
 store = Store()
+storage = StorageMigration()
 profile_lock = threading.Lock()
 profile_cache: dict[str, tuple[float, dict]] = {}
 profile_transitions: set[str] = set()
@@ -107,6 +109,7 @@ rivens = RivenBook(client, inbox, archive=RivenArchive())
 vosfor = VosforBook(vosfor_client, store)
 refresh_lock = threading.Lock()
 oauth_controller = None
+desktop_controller = None
 
 
 def _expire_market_token(token: str) -> None:
@@ -297,6 +300,12 @@ class Handler(BaseHTTPRequestHandler):
                 payload = baron.result(user["name"])
             self._send_json(payload)
             return
+        if path == "/api/settings/storage":
+            if self._session() is None:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            self._send_json({**storage.status(), "desktop": desktop_controller is not None})
+            return
         if path == "/api/controls":
             self._send_json(self._controls())
             return
@@ -361,6 +370,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/guest":
             session_id = sessions.guest()
             self._send_json(sessions.public(sessions.get(session_id)), session_id=session_id)
+            return
+        if path == "/api/settings/storage":
+            if self._session() is None:
+                self._send_json({"error": "Нужен вход"}, status=401)
+                return
+            action = str(payload.get("action") or "")
+            if action == "browse":
+                result = desktop_controller.choose_data_directory() if desktop_controller else {"error": "Системный выбор папки доступен в desktop-версии"}
+            elif action == "start":
+                result = {"error": "Перенос доступен в desktop-версии"} if desktop_controller is None else storage.start(payload.get("path"))
+            elif action == "restart":
+                result = desktop_controller.finish_storage_migration() if desktop_controller else {"error": "Перезапуск доступен в desktop-версии"}
+            else:
+                result = {"error": "Неизвестное действие"}
+            self._send_json(result)
             return
         if path == "/api/rivens/reroll-quote":
             if not self._user():
@@ -1054,7 +1078,10 @@ def _initial_refresh() -> None:
 
 def shutdown() -> None:
     client.close_status_session()
+    store.close()
+    rivens.close()
     traffic.log_traffic()
+    logging.shutdown()
 
 
 def start_server(open_browser: bool = True):

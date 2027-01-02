@@ -121,6 +121,10 @@ class Store:
             except sqlite3.OperationalError:
                 pass
 
+    def close(self) -> None:
+        with self._lock:
+            self._con.close()
+
     def save_refresh(
         self,
         items: list[tuple],

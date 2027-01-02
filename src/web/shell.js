@@ -575,6 +575,143 @@ window.whisperButton = function (fields) {
   return button;
 };
 
+document.body.insertAdjacentHTML("beforeend", `
+  <div id="settings-modal" class="modal" hidden>
+    <section class="modal-card create-dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <button type="button" id="settings-close" class="icon-button modal-close" aria-label="Закрыть" title="Закрыть">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
+      <h2 id="settings-title">Настройки</h2>
+      <h3>Хранилище данных</h3>
+      <p class="hint">Переносятся база, каталог и данные WebView. Логи и временные файлы не переносятся. Существующие файлы в новой папке не перезаписываются. После успешной синхронизации старая папка удаляется.</p>
+      <label class="create-field" for="settings-current">Текущая папка
+        <input id="settings-current" readonly>
+      </label>
+      <label class="create-field" for="settings-path">Новая папка
+        <span class="settings-path-controls">
+          <input id="settings-path" readonly placeholder="Папка не выбрана">
+          <button type="button" id="settings-browse" class="refresh is-tonal">Выбрать</button>
+        </span>
+      </label>
+      <p id="settings-progress" class="hint" role="status"></p>
+      <p id="settings-error" class="error" hidden></p>
+      <div class="modal-actions">
+        <button type="button" id="settings-cancel" class="chip">Закрыть</button>
+        <button type="button" id="settings-start" class="refresh is-tonal" disabled>Начать перенос</button>
+        <button type="button" id="settings-restart" class="refresh" hidden>Завершить и перезапустить</button>
+      </div>
+    </section>
+  </div>
+`);
+
+const settingsModalEl = document.querySelector("#settings-modal");
+const settingsCurrentEl = document.querySelector("#settings-current");
+const settingsPathEl = document.querySelector("#settings-path");
+const settingsBrowseEl = document.querySelector("#settings-browse");
+const settingsStartEl = document.querySelector("#settings-start");
+const settingsRestartEl = document.querySelector("#settings-restart");
+const settingsCloseEl = document.querySelector("#settings-close");
+const settingsProgressEl = document.querySelector("#settings-progress");
+const settingsErrorEl = document.querySelector("#settings-error");
+let settingsPollTimer = 0;
+let settingsDesktop = false;
+
+function settingsShowError(text) {
+  settingsErrorEl.hidden = !text;
+  settingsErrorEl.textContent = text;
+}
+
+function settingsPaint(data) {
+  settingsDesktop = Boolean(data.desktop);
+  settingsCurrentEl.value = data.currentPath || "";
+  if (data.destination) settingsPathEl.value = data.destination;
+  const state = data.state || "idle";
+  const copying = state === "copying";
+  const finalizing = state === "finalizing" || state === "done";
+  const ready = state === "ready";
+  settingsBrowseEl.disabled = !settingsDesktop || copying || finalizing || ready;
+  settingsStartEl.hidden = ready || finalizing;
+  settingsStartEl.disabled = !settingsDesktop || !settingsPathEl.value.trim() || copying;
+  settingsRestartEl.hidden = !ready;
+  settingsRestartEl.disabled = !ready;
+  settingsProgressEl.textContent = copying
+    ? `Копирование: ${data.done || 0}/${data.total || 0} файлов. Окно можно закрыть, приложение продолжит работать.`
+    : ready
+      ? "Копия готова. При завершении приложение синхронизирует изменения и перезапустится."
+      : finalizing
+        ? "Перезапуск…"
+        : settingsDesktop ? "" : "Перенос доступен в desktop-версии.";
+  settingsShowError(data.error || "");
+  window.clearTimeout(settingsPollTimer);
+  if (copying && !settingsModalEl.hidden) settingsPollTimer = window.setTimeout(settingsLoad, 500);
+}
+
+async function settingsLoad() {
+  try {
+    const response = await fetch("/api/settings/storage");
+    const payload = await response.json();
+    settingsPaint(payload);
+  } catch (error) {
+    settingsShowError("Не удалось получить настройки хранилища.");
+  }
+}
+
+function openSettings() {
+  settingsModalEl.hidden = false;
+  settingsShowError("");
+  settingsLoad();
+}
+
+function closeSettings() {
+  settingsModalEl.hidden = true;
+  window.clearTimeout(settingsPollTimer);
+}
+
+async function settingsAction(body) {
+  settingsBrowseEl.disabled = true;
+  settingsStartEl.disabled = true;
+  try {
+    const response = await fetch("/api/settings/storage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = await response.json();
+    if (body.action === "browse") {
+      if (payload.path) settingsPathEl.value = payload.path;
+      settingsStartEl.disabled = !payload.path;
+      settingsBrowseEl.disabled = !settingsDesktop;
+      settingsShowError(payload.error || "");
+    } else if (body.action === "restart" && payload.ok) {
+      settingsRestartEl.disabled = true;
+      settingsProgressEl.textContent = "Перезапуск…";
+    } else if (payload.error && !payload.state) {
+      settingsShowError(payload.error);
+      settingsBrowseEl.disabled = !settingsDesktop;
+      settingsStartEl.disabled = !settingsDesktop || !settingsPathEl.value.trim();
+      settingsRestartEl.disabled = false;
+    } else {
+      settingsPaint(payload);
+    }
+  } catch (error) {
+    settingsBrowseEl.disabled = !settingsDesktop;
+    settingsStartEl.disabled = !settingsDesktop || !settingsPathEl.value.trim();
+    settingsShowError("Не удалось связаться с локальным сервером.");
+  }
+}
+
+settingsBrowseEl.addEventListener("click", () => settingsAction({ action: "browse" }));
+settingsStartEl.addEventListener("click", () => settingsAction({ action: "start", path: settingsPathEl.value }));
+settingsRestartEl.addEventListener("click", () => settingsAction({ action: "restart" }));
+settingsCloseEl.addEventListener("click", closeSettings);
+document.querySelector("#settings-cancel").addEventListener("click", closeSettings);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !settingsModalEl.hidden) {
+    event.stopImmediatePropagation();
+    closeSettings();
+  }
+}, true);
+
 const STATUS_LABEL = {
   ingame: "В игре",
   online: "В сети",
@@ -656,6 +793,12 @@ function paintProfile(me) {
     rule.className = "profile-menu-rule";
     card.appendChild(rule);
   }
+  const settings = document.createElement("button");
+  settings.type = "button";
+  settings.className = "profile-settings";
+  settings.textContent = "Настройки";
+  settings.addEventListener("click", openSettings);
+  card.appendChild(settings);
   const logout = document.createElement("button");
   logout.type = "button";
   logout.className = "profile-logout";

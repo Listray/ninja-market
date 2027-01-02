@@ -6,6 +6,7 @@ import copy
 import itertools
 import math
 import random
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -83,6 +84,7 @@ class RivenBook:
         self._archive_started = False
         self._archive_enabled = store.meta_get("rivens_archive_enabled") != "0" if store is not None else True
         self._archive_wake = threading.Event()
+        self._maintenance_lock = threading.Lock()
         threading.Thread(target=self._loop, name="rivens", daemon=True).start()
         threading.Thread(target=self._task_loop, name="riven-tasks", daemon=True).start()
 
@@ -114,6 +116,38 @@ class RivenBook:
         if enabled:
             self.start_archive()
         self._archive_wake.set()
+
+    def archive_size(self) -> int:
+        return self._archive.size_bytes() if self._archive is not None else 0
+
+    def storage_limit_mb(self) -> int:
+        if self._store is None:
+            return 1024
+        try:
+            return max(400, int(self._store.meta_get("storage_limit_mb", "1024")))
+        except (TypeError, ValueError):
+            return 1024
+
+    def enforce_storage_limit_async(self) -> None:
+        threading.Thread(target=self.enforce_storage_limit, name="riven-storage", daemon=True).start()
+
+    def enforce_storage_limit(self) -> None:
+        if self._archive is None or not self._maintenance_lock.acquire(blocking=False):
+            return
+        try:
+            limit = self.storage_limit_mb() * 1024 * 1024
+            current = self._archive.size_bytes()
+            if current > limit:
+                result = self._archive.trim_to(int(limit * 0.8))
+                print(
+                    f"Хранилище: удалено старых контрактов {result['removed']}, "
+                    f"размер {result['before']} → {result['after']} байт",
+                    flush=True,
+                )
+        except (OSError, sqlite3.Error) as exc:
+            print(f"Хранилище: не удалось ограничить размер: {exc}", flush=True)
+        finally:
+            self._maintenance_lock.release()
 
     def start_archive(self) -> None:
         with self._lock:
@@ -826,6 +860,7 @@ class RivenBook:
                 if self._archive.has_search(weapon, positives, negative):
                     continue
                 auctions = self._fetch_search(weapon, positives, negative)
+                self.enforce_storage_limit()
                 print(
                     f"Архив разломов: {weapon}, плюсы={positives}, минус={negative!r}, "
                     f"контрактов={len(auctions)}",

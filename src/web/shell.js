@@ -676,6 +676,19 @@ document.body.insertAdjacentHTML("beforeend", `
           <button type="button" id="settings-browse" class="refresh is-tonal">Выбрать</button>
         </span>
       </label>
+      <div class="settings-size-row">
+        <span>Текущий размер:</span>
+        <span id="settings-size">—</span>
+        <label for="settings-limit">Максимум</label>
+        <div class="controls-number settings-limit-control">
+          <input id="settings-limit" type="number" min="400" step="100" value="1024">
+          <span class="create-unit">МБ</span>
+          <span class="help">
+            <button type="button" class="help-mark" aria-label="Как работает ограничение размера" aria-describedby="settings-limit-help">?</button>
+            <span class="help-tip" id="settings-limit-help" role="tooltip">Ограничение касается прежде всего архива модов разлома, который нужен для точной и оперативной работы с ними. При превышении удаляются самые старые контракты до примерно 80% лимита. Настройки, ордера и другие пользовательские данные не затрагиваются.</span>
+          </span>
+        </div>
+      </div>
       <p id="settings-progress" class="hint" role="status"></p>
       <p id="settings-error" class="error" hidden></p>
       <div class="modal-actions">
@@ -695,6 +708,8 @@ const settingsRestartEl = document.querySelector("#settings-restart");
 const settingsCloseEl = document.querySelector("#settings-close");
 const settingsProgressEl = document.querySelector("#settings-progress");
 const settingsErrorEl = document.querySelector("#settings-error");
+const settingsSizeEl = document.querySelector("#settings-size");
+const settingsLimitEl = document.querySelector("#settings-limit");
 let settingsPollTimer = 0;
 let settingsDesktop = false;
 
@@ -703,8 +718,15 @@ function settingsShowError(text) {
   settingsErrorEl.textContent = text;
 }
 
+function settingsFormatBytes(value) {
+  if (!Number.isFinite(value)) return "—";
+  return `${(value / 1024 ** 2).toFixed(1)} МБ`;
+}
+
 function settingsPaint(data) {
   settingsDesktop = Boolean(data.desktop);
+  if (Number.isFinite(data.currentBytes)) settingsSizeEl.textContent = settingsFormatBytes(data.currentBytes);
+  if (Number.isFinite(data.limitMb) && document.activeElement !== settingsLimitEl) settingsLimitEl.value = data.limitMb;
   settingsCurrentEl.value = data.currentPath || "";
   if (data.destination) settingsPathEl.value = data.destination;
   const state = data.state || "idle";
@@ -716,6 +738,7 @@ function settingsPaint(data) {
   settingsStartEl.disabled = !settingsDesktop || !settingsPathEl.value.trim() || copying;
   settingsRestartEl.hidden = !ready;
   settingsRestartEl.disabled = !ready;
+  settingsLimitEl.disabled = !settingsDesktop || finalizing;
   settingsProgressEl.textContent = copying
     ? `Копирование: ${data.done || 0}/${data.total || 0} файлов. Окно можно закрыть, приложение продолжит работать.`
     : ready
@@ -774,6 +797,10 @@ async function settingsAction(body) {
       settingsRestartEl.disabled = false;
     } else {
       settingsPaint(payload);
+      if (body.action === "limit" && !payload.error) {
+        window.clearTimeout(settingsPollTimer);
+        settingsPollTimer = window.setTimeout(settingsLoad, 1000);
+      }
     }
   } catch (error) {
     settingsBrowseEl.disabled = !settingsDesktop;
@@ -782,6 +809,7 @@ async function settingsAction(body) {
   }
 }
 
+settingsLimitEl.addEventListener("change", () => settingsAction({ action: "limit", limitMb: Number(settingsLimitEl.value) }));
 settingsBrowseEl.addEventListener("click", () => settingsAction({ action: "browse" }));
 settingsStartEl.addEventListener("click", () => settingsAction({ action: "start", path: settingsPathEl.value }));
 settingsRestartEl.addEventListener("click", () => settingsAction({ action: "restart" }));

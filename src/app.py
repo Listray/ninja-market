@@ -144,6 +144,15 @@ def _request_lane(path: str) -> str:
     return "interactive"
 
 
+def _storage_view() -> dict:
+    return {
+        **storage.status(),
+        "desktop": desktop_controller is not None,
+        "limitMb": rivens.storage_limit_mb(),
+        "currentBytes": rivens.archive_size(),
+    }
+
+
 def view() -> dict:
     payload = board(store)
     quotes = store.live_quotes()
@@ -304,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
             if self._session() is None:
                 self._send_json({"error": "Нужен вход"}, status=401)
                 return
-            self._send_json({**storage.status(), "desktop": desktop_controller is not None})
+            self._send_json(_storage_view())
             return
         if path == "/api/controls":
             self._send_json(self._controls())
@@ -380,6 +389,18 @@ class Handler(BaseHTTPRequestHandler):
                 result = desktop_controller.choose_data_directory() if desktop_controller else {"error": "Системный выбор папки доступен в desktop-версии"}
             elif action == "start":
                 result = {"error": "Перенос доступен в desktop-версии"} if desktop_controller is None else storage.start(payload.get("path"))
+            elif action == "limit":
+                raw_limit = payload.get("limitMb")
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    limit = 0
+                if isinstance(raw_limit, bool) or limit < 400:
+                    result = {"error": "Минимальный размер базы — 400 МБ"}
+                else:
+                    store.meta_set("storage_limit_mb", str(limit))
+                    rivens.enforce_storage_limit_async()
+                    result = _storage_view()
             elif action == "restart":
                 result = desktop_controller.finish_storage_migration() if desktop_controller else {"error": "Перезапуск доступен в desktop-версии"}
             else:
@@ -1103,6 +1124,7 @@ def start_server(open_browser: bool = True):
     traffic.start_logger()
     _resume_session()
     rivens.start_archive()
+    rivens.enforce_storage_limit_async()
     threading.Thread(target=_initial_refresh, daemon=True).start()
     threading.Thread(target=_keep_fresh, daemon=True).start()
     scanner.enqueue(store.part_slugs())

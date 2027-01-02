@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -40,6 +41,7 @@ def _roll_key(positives: list[str], negative: str) -> str:
 class RivenArchive:
     def __init__(self, path: Path = DB_PATH) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
         self._lock = threading.Lock()
         self._con = sqlite3.connect(path, check_same_thread=False)
         self._con.row_factory = sqlite3.Row
@@ -94,6 +96,43 @@ class RivenArchive:
 
     def __exit__(self, _exc_type, _exc, _traceback) -> None:
         self.close()
+
+    def size_bytes(self) -> int:
+        with self._lock:
+            return self._size_bytes_unlocked()
+
+    def _size_bytes_unlocked(self) -> int:
+        page_size = self._con.execute("PRAGMA page_size").fetchone()[0]
+        page_count = self._con.execute("PRAGMA page_count").fetchone()[0]
+        wal = Path(str(self._path) + "-wal")
+        return page_size * page_count + (wal.stat().st_size if wal.exists() else 0)
+
+    def trim_to(self, target_bytes: int) -> dict:
+        target = max(1, int(target_bytes))
+        with self._lock:
+            before = self._size_bytes_unlocked()
+            removed = 0
+            for _ in range(4):
+                current = self._size_bytes_unlocked()
+                count = self._con.execute("SELECT COUNT(*) FROM riven_contracts").fetchone()[0]
+                if current <= target or count == 0:
+                    break
+                fraction = (current - target) / current
+                amount = min(count, max(1, math.ceil(count * fraction * 1.15)))
+                result = self._con.execute(
+                    """
+                    DELETE FROM riven_contracts WHERE id IN (
+                        SELECT id FROM riven_contracts
+                        ORDER BY last_seen_at ASC, updated_at ASC, id ASC LIMIT ?
+                    )
+                    """,
+                    (amount,),
+                )
+                removed += max(0, result.rowcount)
+                self._con.commit()
+                self._con.execute("VACUUM")
+                self._con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            return {"before": before, "after": self._size_bytes_unlocked(), "removed": removed}
 
     def close(self) -> None:
         with self._lock:

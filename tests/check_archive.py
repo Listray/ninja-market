@@ -222,6 +222,25 @@ with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / 
     assert book.create_draft() == {"draft": None}
     print("7. Черновик: частичная форма сохраняется, восстанавливается и удаляется — ок")
 
+with tempfile.TemporaryDirectory() as directory, RivenArchive(Path(directory) / "trim.db") as archive:
+    old = []
+    new = []
+    for index in range(300):
+        old.append({**auction(f"old-{index}"), "note_raw": "x" * 2000})
+        new.append({**auction(f"new-{index}"), "note_raw": "x" * 2000})
+    archive.record_contracts(old, "2026-01-01T00:00:00+00:00")
+    archive.record_contracts(new, "2027-01-01T00:00:00+00:00")
+    before = archive.size_bytes()
+    target = int(before * 0.6)
+    result = archive.trim_to(target)
+    assert result["removed"] > 0 and result["after"] < result["before"], result
+    assert result["after"] <= target, result
+    remaining = {record["body"]["id"] for record in archive.contracts("test")}
+    assert all(f"new-{index}" in remaining for index in range(300)), (result, len(remaining), sorted(remaining)[:5])
+    assert any(f"old-{index}" not in remaining for index in range(300))
+    print("8. Лимит: старые контракты удаляются первыми, VACUUM уменьшает файл — ок")
+
+
 class ToggleArchive:
     def weapon_counts(self):
         return {"test": 0}
@@ -229,6 +248,8 @@ class ToggleArchive:
         return set()
     def contracts(self, weapon):
         return []
+    def size_bytes(self):
+        return 0
     def has_search(self, weapon, positives, negative):
         return False
     def record_search(self, *args, **kwargs):
@@ -267,6 +288,6 @@ with tempfile.TemporaryDirectory() as directory:
     book.set_archive_enabled(False)
     book.close()
     store.close()
-    print("8. Фоновый архив: настройка сохраняется, выключение и возобновление работают — ок")
+    print("9. Фоновый архив: настройка сохраняется, выключение и возобновление работают — ок")
 
 print("все проверки архива разломов прошли")
